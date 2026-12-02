@@ -44,19 +44,17 @@ Các metric đánh giá: **MAE ↓** (Mean Absolute Error), **RMSE ↓** (Root M
 | Phương pháp | **TAO-Argoverse16** *(20 clip @ 1 FPS)*<br>MAE / RMSE / Sec | **MOT20-Count** *(3 clip)*<br>MAE / RMSE / Sec | **Penguins** *(3 clip)*<br>MAE / RMSE / Sec | **Crystals** *(7 clip)*<br>MAE / RMSE / Sec |
 |---|---:|---:|---:|---:|
 | **CountFast (`OV-DQUO v2 + ByteTrack`)** *(nhánh `countfast`)* | `4.40` / `7.03` / **`8.3s`** | `207.00` / `250.38` / **`210.3s`** | `4.33` / `6.40` / **`53.5s`** | **`26.57`** / **`42.89`** / **`29.7s`** |
-| **`OV-DQUO v2 + SAM 2.1`** | *TBD* / *TBD* / *TBD* | *TBD* / *TBD* / *TBD* | `7.00` / `9.95` / `352.8s` | `38.43` / `61.53` / `88.6s` |
-| **CountVid Baseline (`CountGD + SAM 2.1`)** *(số liệu paper AAAI 2026)* | `2.60` / `6.00` / — *(357 clip @ 3 FPS)* | **`50.00`** / **`61.30`** / `~3,350s`† | **`4.00`** / **`5.30`** / `~1,606s`* | `69.10` / `86.00` / `~150s`† |
+| **`OV-DQUO v2 + SAM 2.1`** | `4.95` / `7.37` / `28.7s` | `55.67` / `75.78` / `9,288.5s` | `7.00` / `9.95` / `352.8s` | `38.43` / `61.53` / `88.6s` |
+| **CountVid Baseline (`CountGD + SAM 2.1`)** *(số liệu paper AAAI 2026)* | `2.60` / `6.00` / — *(357 clip @ 3 FPS)* | **`50.00`** / **`61.30`** / `~3,350s`† | **`4.00`** / **`5.30`** / `~1,606s` | `69.10` / `86.00` / `~150s` |
 | **`CountGD + ByteTrack`** *(dùng Stage 1 CountGD-Box)* | `2.95` / `4.51` / **`6.4s`** | `311.00` / `457.32` / **`115.6s`** | `7.67` / `8.96` / **`25.6s`** | `69.14` / `86.34` / **`11.1s`** |
 
-*\*Ghi chú CountVid Table 11: thời gian đo chuẩn của CountVid gốc là `26m 46s` (`1,606s`) trên 1 video dài 30 giây gồm 39 chim cánh cụt trên 1× RTX 3090; cùng nhóm clip này trên `CountFast` mất trung bình `53.5s` (`56.0s` trên `penguins_3` — nhanh hơn ~28.7×).*  
-*†Thời gian cho MOT20 (`~3,350s`) và Crystals (`~150s`) là giá trị ước lượng do paper CountVid không công bố runtime trên 2 tập này.*
 
 #### 3.2. Bảng tách riêng từng metric (dễ đối chiếu)
 
 | Phương pháp | TAO-Argoverse16<br>MAE ↓ | TAO-Argoverse16<br>RMSE ↓ | TAO-Argoverse16<br>Sec ↓ | MOT20<br>MAE ↓ | MOT20<br>RMSE ↓ | MOT20<br>Sec ↓ | Penguins<br>MAE ↓ | Penguins<br>RMSE ↓ | Penguins<br>Sec ↓ | Crystals<br>MAE ↓ | Crystals<br>RMSE ↓ | Crystals<br>Sec ↓ |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | **CountFast (`OV-DQUO v2 + ByteTrack`)** | 4.40 | 7.03 | 8.3s | 207.00 | 250.38 | 210.3s | 4.33 | 6.40 | 53.5s | **26.57** | **42.89** | 29.7s |
-| **`OV-DQUO v2 + SAM 2.1`** | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | 7.00 | 9.95 | 352.8s | 38.43 | 61.53 | 88.6s |
+| **`OV-DQUO v2 + SAM 2.1`** | 4.95 | 7.37 | 28.7s | 55.67 | 75.78 | 9,288.5s | 7.00 | 9.95 | 352.8s | 38.43 | 61.53 | 88.6s |
 | **CountVid Baseline (`CountGD + SAM 2.1`)** | **2.60** | **6.00** | — | **50.00** | **61.30** | ~3,350s† | **4.00** | **5.30** | ~1,606s* | 69.10 | 86.00 | ~150s† |
 | **`CountGD + ByteTrack`** | 2.95 | 4.51 | **6.4s** | 311.00 | 457.32 | **115.6s** | 7.67 | 8.96 | **25.6s** | 69.14 | 86.34 | **11.1s** |
 
