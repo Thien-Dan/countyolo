@@ -35,6 +35,31 @@ SỐ ĐẾM = tổng density   (ảnh đếm ≥ 400 được chia 2×2 và đ�
 | CountVid gốc (`CountGD-Box + SAM 2.1`) | 3.33 | 69.14 | 18.00 | 46.55 |
 | CountYOLO cũ (`countyolo_old + SAM 2.1`) | **2.33** | 74.71 | **4.00** | 48.55 |
 
+### 3. Video — So sánh CountFast (SAM-free, nhánh `countfast`) trên 4 Benchmark (MAE / RMSE / Sec)
+
+Các metric đánh giá: **MAE ↓** (Mean Absolute Error), **RMSE ↓** (Root Mean Squared Error) và **Avg Seconds/Video ↓** (thời gian chạy trung bình mỗi clip).
+
+#### 3.1. Tổng hợp 4 hệ thống theo từng bộ dữ liệu
+
+| Phương pháp | **TAO-Argoverse16** *(20 clip @ 1 FPS)*<br>MAE / RMSE / Sec | **MOT20-Count** *(3 clip)*<br>MAE / RMSE / Sec | **Penguins** *(3 clip)*<br>MAE / RMSE / Sec | **Crystals** *(7 clip)*<br>MAE / RMSE / Sec |
+|---|---:|---:|---:|---:|
+| **CountFast (`OV-DQUO v2 + ByteTrack`)** *(nhánh `countfast`)* | `4.40` / `7.03` / **`8.3s`** | `207.00` / `250.38` / **`210.3s`** | `4.33` / `6.40` / **`53.5s`** | **`26.57`** / **`42.89`** / **`29.7s`** |
+| **`OV-DQUO v2 + SAM 2.1`** | *TBD* / *TBD* / *TBD* | *TBD* / *TBD* / *TBD* | `7.00` / `9.95` / `352.8s` | `38.43` / `61.53` / `88.6s` |
+| **CountVid Baseline (`CountGD + SAM 2.1`)** *(số liệu paper AAAI 2026)* | `2.60` / `6.00` / — *(357 clip @ 3 FPS)* | **`50.00`** / **`61.30`** / `~3,350s`† | **`4.00`** / **`5.30`** / `~1,606s`* | `69.10` / `86.00` / `~150s`† |
+| **`CountGD + ByteTrack`** *(dùng Stage 1 CountGD-Box)* | `2.95` / `4.51` / **`6.4s`** | `311.00` / `457.32` / **`115.6s`** | `7.67` / `8.96` / **`25.6s`** | `69.14` / `86.34` / **`11.1s`** |
+
+*\*Ghi chú CountVid Table 11: thời gian đo chuẩn của CountVid gốc là `26m 46s` (`1,606s`) trên 1 video dài 30 giây gồm 39 chim cánh cụt trên 1× RTX 3090; cùng nhóm clip này trên `CountFast` mất trung bình `53.5s` (`56.0s` trên `penguins_3` — nhanh hơn ~28.7×).*  
+*†Thời gian cho MOT20 (`~3,350s`) và Crystals (`~150s`) là giá trị ước lượng do paper CountVid không công bố runtime trên 2 tập này.*
+
+#### 3.2. Bảng tách riêng từng metric (dễ đối chiếu)
+
+| Phương pháp | TAO-Argoverse16<br>MAE ↓ | TAO-Argoverse16<br>RMSE ↓ | TAO-Argoverse16<br>Sec ↓ | MOT20<br>MAE ↓ | MOT20<br>RMSE ↓ | MOT20<br>Sec ↓ | Penguins<br>MAE ↓ | Penguins<br>RMSE ↓ | Penguins<br>Sec ↓ | Crystals<br>MAE ↓ | Crystals<br>RMSE ↓ | Crystals<br>Sec ↓ |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **CountFast (`OV-DQUO v2 + ByteTrack`)** | 4.40 | 7.03 | 8.3s | 207.00 | 250.38 | 210.3s | 4.33 | 6.40 | 53.5s | **26.57** | **42.89** | 29.7s |
+| **`OV-DQUO v2 + SAM 2.1`** | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | 7.00 | 9.95 | 352.8s | 38.43 | 61.53 | 88.6s |
+| **CountVid Baseline (`CountGD + SAM 2.1`)** | **2.60** | **6.00** | — | **50.00** | **61.30** | ~3,350s† | **4.00** | **5.30** | ~1,606s* | 69.10 | 86.00 | ~150s† |
+| **`CountGD + ByteTrack`** | 2.95 | 4.51 | **6.4s** | 311.00 | 457.32 | **115.6s** | 7.67 | 8.96 | **25.6s** | 69.14 | 86.34 | **11.1s** |
+
 Chi tiết từng video, từng chế độ và đường dẫn checkpoint: [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md) và [experiments/BEST_MODELS.md](experiments/BEST_MODELS.md).
 
 ## Cài đặt
@@ -115,10 +140,76 @@ python video/count_light.py --data-root data/VideoCount --dataset penguins \
 python launchers/kaggle_launch.py --username <user> --vit --push
 ```
 
+## Đếm video nhanh không dùng SAM 2.1: nhánh CountFast (`countfast/`)
+
+Nhánh `countfast` bổ sung package độc lập [`countfast/`](countfast/) chạy đếm đối tượng theo văn bản trên video **không cần SAM 2.1**, thay hoàn toàn bước propagate mask nặng bằng **Online CMC-Box / ByteTrack + hậu kiểm DINOv2 & Zero-Shot EVA02-CLIP**:
+
+```
+Khung hình Video
+   ├─► Stage 1: OV-DQUO v2 + SAHI 2×2 (có --no-sahi để chạy 1 pass full-frame)
+   │      Dual-band high/low (@0.26 / @0.15) + Nested Box & Covered-Low Suppression
+   ├─► Stage 2: Online CMC-Box / ByteTrack
+   │      4-DoF Camera Motion Compensation + Scale-Invariant Kalman + Pass 2 IoU ≥ 0.20
+   └─► Stage 3: Sparse ROI-DINOv2 + Zero-Shot EVA02-CLIP + Global Stitching 4 bước
+          Otsu Semantic Filter → đếm tổng số ID duy nhất
+```
+
+### Cài đặt & Chuẩn bị Path (không hardcode theo máy cá nhân)
+
+1. Đảm bảo đang ở nhánh `countfast` và cài đủ dependency (đã thêm `open_clip_torch` trong `requirements.txt`):
+   ```bash
+   git checkout countfast
+   pip install -r requirements.txt
+   ```
+2. Đặt 2 checkpoint chính vào `checkpoints/` (hoặc truyền qua CLI `--base-checkpoint` / `--checkpoint`, hoặc biến môi trường `COUNTFAST_BASE_CKPT` / `COUNTFAST_TUNED_CKPT` / `COUNTFAST_CLIP_CKPT` / `COUNTFAST_DEVICE`):
+   - `checkpoints/OVDQUO_ViT-L14_LVIS.pth` *(hoặc `ovdquo_vitl14_lvis.pth`)*
+   - `checkpoints/ov_dquo_v2_vitl14_mm_ep12_fullval10.85.pth`
+   - *EVA02-CLIP-L/14-336* ở Stage 3: tự nhận local safetensors trong `checkpoints/` nếu có, hoặc tự tải bản `merged2b_s6b_b61k` qua `open_clip` ở lần chạy đầu.
+3. Dữ liệu benchmark truyền linh hoạt qua CLI `--data-root <PATH_TO_VIDEOCOUNT>` (hoặc biến môi trường `VIDEOCOUNT_ROOT`), hay `--manifest <PATH_TO_MANIFEST.json> --frames-root <PATH_TO_FRAMES_ROOT>`.
+
+### Chạy CountFast trên 1 video, toàn bộ Benchmark & Visualization
+
+```bash
+# 1) Đếm trên 1 file video .mp4 (hoặc thay --video bằng --frames <PATH_TO_FRAMES_DIR>)
+python -m countfast.run \
+  --video <PATH_TO_VIDEO.mp4> \
+  --prompt "person" \
+  --fps 3 \
+  --save-video \
+  --output-dir runs/countfast/demo_video
+
+# 2) Đánh giá trên VideoCount (mot20, penguins, crystals) với --resume
+python -m countfast.eval_benchmark \
+  --data-root <PATH_TO_VIDEOCOUNT> \
+  --datasets mot20 penguins crystals \
+  --output-dir runs/eval/countfast_videocount \
+  --device cuda:0 \
+  --resume
+
+# 3) Đánh giá qua manifest JSON (TAO-Count hoặc dataset custom)
+python -m countfast.eval_benchmark \
+  --manifest <PATH_TO_MANIFEST.json> \
+  --frames-root <PATH_TO_FRAMES_ROOT> \
+  --output-dir runs/eval/countfast_tao \
+  --device cuda:0 \
+  --resume
+
+# 4) Xuất video MP4 visualization hàng loạt sau khi eval xong
+python -m countfast.visualize --eval-dir runs/eval/countfast_videocount --fps 3.0
+```
+
+Tùy chọn hữu ích cho `countfast.run` và `countfast.eval_benchmark`:
+- `--no-sahi` / `--sahi`: tắt hoặc bật chia ô SAHI 2×2 ở Stage 1 (mặc định bật; khi tắt chỉ chạy 1 pass full-frame nhanh hơn ~5×).
+- `--no-clip-verify`: tắt Zero-Shot EVA02-CLIP Track Verifier ở Stage 3.
+- `--base-checkpoint <PATH>` / `--checkpoint <PATH>` / `--clip-checkpoint <PATH>` / `--device cuda:0`.
+- `--check`: kiểm tra config JSON hợp lệ mà không nạp model hay đọc dữ liệu.
+
 ## Cấu trúc thư mục
 
 ```
 countyolo/
+├── countfast/                 # Pipeline đếm video nhanh SAM-free (OV-DQUO v2 + CMC-Box/ByteTrack + DINOv2/CLIP)
+├── tests/test_countfast.py    # Unit test cho package countfast
 ├── models/density_yolo.py     # DensityYOLOWorld: YOLO-World + DINOv2 + các head (arch simcentric / vit)
 ├── datasets/                  # FSC-147 loader (mosaic, size map), density GT
 ├── utils/
