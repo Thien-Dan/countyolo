@@ -110,6 +110,7 @@ def count_video_ov_dquo_sam2(
     preview_dir: Optional[Path] = None,
     preview_prefix: str = '',
     progress=None,
+    on_frame=None,
 ) -> dict:
     """Run complete 4-stage OV-DQUO v1 + SAM2 + Tracking + TemporalIdentity video counting."""
     if not frames:
@@ -212,6 +213,12 @@ def count_video_ov_dquo_sam2(
                 frame_visible_boxes[i] = []
         id_result = identity.finalize(min_hits=1)
         stage_times['stage4_temporal_identity'] = time.perf_counter() - t0
+
+        if on_frame is not None:
+            for i, image in enumerate(images):
+                visible = {k: trajectory[i] for k, trajectory in tracks.items()
+                           if i in trajectory and trajectory[i].size}
+                on_frame(i, image, visible, len(visible))
 
         # Optional preview frames (first, middle, last) with stitched global IDs drawn
         preview_files = []

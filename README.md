@@ -71,53 +71,51 @@ Checkpoint khuyến nghị cho ảnh: `checkpoints/density_head_best_vit_exnoise
 Sau đợt dọn local ngày 2026-11-17, `checkpoints/` giữ ba head `exnoise`, `exmix2`, `seed3` cùng weight CountVid. Các head ViT thử nghiệm độc nhất chuyển vào `checkpoints/archive/` (truyền đường dẫn này khi cần chạy lại); head đời trước DINOv2 và bản weight trùng đã được xóa. SAM2 tiny cũ nằm ở `legacy/weights/`, log gốc cũ ở `legacy/logs/`. Chi tiết file đã xóa/chuyển: `experiments/cleanup_20261117.json`.
 `yolov8s-world.pt`, CLIP và DINOv2 tự tải lần đầu. Dữ liệu: FSC-147 ở `data/FSC147`, VideoCount ở `data/VideoCount`.
 
-## Đếm video trên UI: pipeline CountYOLO + SAM2
+## Đếm video trên UI: ba phương pháp báo cáo
 
-Tab video dùng ba stage theo CountVid: proposal CountYOLO → mask độc lập SAM2 →
-lọc ngắn hạn theo chuỗi frame có IoU >0.5 → theo dõi SAM2 dài hạn, chỉ thêm vật
-khi mask không chồng lấn với các mask đã theo dõi. Cửa sổ mặc định w=3 frame.
-UI hiển thị mask thật và ID; không còn dùng tracker nhẹ `appearance/position`.
-Engine video được chọn riêng với engine ảnh để tránh nhầm luồng xử lý.
+Chạy `python app/app.py` từ thư mục `countyolo`. Tab ảnh chỉ dùng CountYOLO
+checkpoint `density_head_best_vit_exnoise.pth`; tab video chọn một trong ba phương pháp:
 
-Bản tích hợp loại thêm mask rỗng và mask độc lập trùng nhau (IoU ≥0.85), xử lý
-frame đầu rỗng và chia batch vật để giới hạn VRAM. Đây là adapter theo ba stage,
-không phải bản sao nguyên trạng cấu hình benchmark trước đây. Các số đo video
-trong bảng lịch sử ở trên không phải số đo của UI mới. Phân đoạn không bảo đảm
-sửa được mọi proposal sai của density head.
+| Phương pháp UI | Backend | Số đếm chính |
+|---|---|---|
+| CountYOLO (exnoise) + SAM 2.1 | `video/count_sam2.py` | Số ID SAM 2.1 |
+| OV-DQUO v2 + SAM 2.1 | `video/ov_dquo_sam2_pipeline.py` | Số ID SAM 2.1 trước ghép; số sau ghép hiển thị riêng |
+| CountFast (OV-DQUO v2 + ByteTrack) | `countfast/pipeline.py` | Số vật sau hậu kiểm và ghép ID |
 
-Cài bổ sung vào môi trường đang dùng (không tạo venv hay tải lại PyTorch):
+CountYOLO video dùng min_mass=0.2, window=3, batch_size=8 và không chia ô.
+OV-DQUO + SAM 2.1 dùng threshold=0.26, tile_trigger=400, window=3, batch_size=30.
+CountFast giữ cấu hình `CountFastConfig`: SAHI 2×2, CMC-Box/ByteTrack, DINOv2,
+CLIP hậu kiểm và ghép ID. Không dùng SAM 3 hay Grounding DINO trên UI.
+
+Cài các gói trong `requirements.txt`, sau đó cài SAM 2.1 (cần Git; trên Windows
+không bắt buộc CUDA extension hậu xử lý):
 
 ```powershell
 $env:SAM2_BUILD_CUDA = "0"
-uv pip install --python .venv/Scripts/python.exe wheel
-uv pip install --python .venv/Scripts/python.exe --no-build-isolation -r requirements-video.txt
-.\.venv\Scripts\python.exe tools/download_checkpoints.py --group countvid
+python -m pip install --no-build-isolation -r requirements-video.txt
+python tools/download_checkpoints.py --group countyolo
+python tools/download_checkpoints.py --group ov_dquo
+python tools/download_checkpoints.py --group ov_dquo_base
+python tools/download_checkpoints.py --group countvid
+python app/app.py
 ```
 
-SAM2 được ghim commit upstream trong `requirements-video.txt`. Trên Windows,
-CUDA extension hậu xử lý là tùy chọn; model vẫn chạy khi không build extension.
-UI dùng checkpoint SAM 2.1 large; tính toán chậm hơn tracker nhẹ. FPS lấy mẫu
-và số frame tối đa áp dụng trước ba stage; giới hạn frame cắt từ đầu clip.
+OV-DQUO dùng `OVDQUO_ViT-L14_LVIS.pth` (chấp nhận tên lowercase được tải từ manifest)
+và `ov_dquo_v2_vitl14_mm_ep12_fullval10.85.pth`; SAM dùng `sam2.1_hiera_large.pt`.
+Model nạp khi chạy phương pháp tương ứng, không nạp CountYOLO khi chỉ mở UI.
 
-Chạy trực tiếp một thư mục frame bằng cùng pipeline trên UI:
+Video tải lên được lấy mẫu theo FPS; thư mục frame giữ nguyên chuỗi đã cung cấp.
+Số frame tối đa bằng 0 nghĩa là xử lý toàn bộ. Hai phương pháp SAM cần ít nhất 3 frame.
+CountFast coi các frame thư mục là chuỗi đã lấy mẫu với association_stride=1;
+benchmark có stride riêng nên dùng runner benchmark để bảo toàn protocol đó.
+Đầu ra gồm video minh họa, số đếm và file JSON. FPS phát minh họa không phải tốc độ
+suy luận. Kết quả demo chỉ áp dụng cho các frame đã chọn, không tự động tương đương
+các bảng benchmark lịch sử. Các yêu cầu đếm ảnh/video được xếp hàng chung để tránh
+hai pipeline tranh GPU.
 
-```powershell
-.\.venv\Scripts\python.exe tools/count_frames.py "data/VideoCount/Penguins/frames/penguins_1"
-```
-
-Với VideoCount, tên vật được đọc từ annotation gần thư mục frame (chỉ đọc tên lớp,
-không dùng số đếm GT). Thư mục riêng cần thêm `--text "cube"`. Mặc định xử lý
-toàn bộ frame, không lấy mẫu lại; dùng `--max-frames 10` để thử nhanh hoặc
-`--dry-run` để kiểm tra input mà không chạy model. JSON lưu ở
-`outputs/video_sam2/<tên thư mục>/results.json`; đổi bằng `--output`.
-
-UI và terminal dùng chung bộ đọc/sắp xếp frame. Trên UI, đặt số frame tối đa
-bằng **0** để lấy toàn bộ như terminal; với thư mục VideoCount, có thể để trống
-text để lấy đúng tên lớp từ annotation. FPS không lấy mẫu lại thư mục frame.
-UI có file JSON kết quả tải xuống và hiện checkpoint, text, min_mass, window,
-batch thực tế. Hai JSON phải khớp `frame_content_sha256`, `checkpoint_sha256`,
-`sam_checkpoint_sha256`, text và tham số trước khi so sánh số đếm. Kết quả mới
-còn ghi hash mã pipeline để phát hiện trường hợp UI chưa được khởi động lại.
+Kiểm thử UI: `python -m pytest -q tests/test_ui_video.py`. Các test này kiểm tra
+dựng Gradio, chuyển nhánh, kiểm tra input và xuất MP4/JSON bằng model stub; không
+thay thế đánh giá chất lượng với checkpoint đầy đủ.
 
 ## Sử dụng
 

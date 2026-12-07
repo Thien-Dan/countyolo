@@ -187,6 +187,7 @@ class TestOVDQUOV1VideoPipeline(unittest.TestCase):
         frames = [Image.fromarray(np.full((96, 128, 3), 120 + i, dtype=np.uint8)) for i in range(6)]
         mock_det = _MockDetectorForPipeline()
         mock_sam = (_MockSAM2VideoPredictor(96, 128, 6), _MockSAM2ImagePredictor())
+        displayed = []
         with tempfile.TemporaryDirectory() as tmp:
             out = count_video_ov_dquo_sam2(
                 detector=mock_det,
@@ -202,6 +203,7 @@ class TestOVDQUOV1VideoPipeline(unittest.TestCase):
                 identity_config=IdentityConfig(),
                 preview_dir=Path(tmp),
                 preview_prefix='test_vid',
+                on_frame=lambda i, image, visible, count: displayed.append((i, len(visible), count)),
             )
             # Frame 2 had 3 proposals (1 transient FP); Stage 2 must drop it -> exactly 2 persistent tracked IDs!
             self.assertEqual(out['proposal_counts'][2], 3)
@@ -209,6 +211,7 @@ class TestOVDQUOV1VideoPipeline(unittest.TestCase):
             self.assertEqual(out['count'], 2)
             self.assertEqual(out['stitched_count'], 2)
             self.assertEqual(out['frame_counts'], [2, 2, 2, 2, 2, 2])
+            self.assertEqual(displayed, [(i, 2, 2) for i in range(6)])
             self.assertEqual(len(out['preview_files']), 3)
             for pf in out['preview_files']:
                 self.assertTrue(Path(pf).is_file())
