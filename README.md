@@ -92,6 +92,11 @@ Tab video chọn một trong ba phương pháp:
 | CountFast (OV-DQUO v2 + ByteTrack) | `countfast/pipeline.py` | Số vật sau hậu kiểm và ghép ID |
 
 CountYOLO video dùng min_mass=0.2, window=3, batch_size=8 và không chia ô.
+SAM 2 dùng float16 trên CUDA không hỗ trợ bfloat16 (như T4), bfloat16 trên GPU hỗ trợ,
+và float32 trên CPU; độ chính xác của nhánh proposal CountYOLO giữ nguyên.
+Trạng thái tracking giữ trên GPU khi có CUDA, ảnh video vẫn ở CPU. Cấu hình này
+tốn VRAM hơn; giảm số frame tối đa khi clip dài hoặc đông vật vượt bộ nhớ GPU.
+JSON ghi `sam2_precision` và `sam2_state_offloaded_to_cpu` để kiểm tra chế độ thực tế.
 OV-DQUO + SAM 2.1 dùng threshold=0.26, tile_trigger=400, window=3, batch_size=30.
 CountFast giữ cấu hình `CountFastConfig`: SAHI 2×2, CMC-Box/ByteTrack, DINOv2,
 CLIP hậu kiểm và ghép ID. Không dùng SAM 3 hay Grounding DINO trên UI.

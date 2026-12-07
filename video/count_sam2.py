@@ -166,8 +166,15 @@ def count_video(model, frames, text, device, min_mass=0.2, window=3, batch_size=
     predictor = build_sam2_video_predictor(SAM2_CONFIG, str(sam_checkpoint), device=device)
     # Image/video predictors share the same SAM2 model rather than loading twice.
     image_predictor = SAM2ImagePredictor(predictor)
-    use_bfloat16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
-    context = torch.autocast("cuda", dtype=torch.bfloat16) if use_bfloat16 else nullcontext()
+    if device.type == "cuda":
+        # Exclude emulated bfloat16 on GPUs such as T4.
+        use_bfloat16 = torch.cuda.get_device_capability(device)[0] >= 8 and torch.cuda.is_bf16_supported()
+        sam_dtype = torch.bfloat16 if use_bfloat16 else torch.float16
+        sam_precision = "bfloat16" if sam_dtype == torch.bfloat16 else "float16"
+        context = torch.autocast("cuda", dtype=sam_dtype)
+    else:
+        sam_precision = "float32"
+        context = nullcontext()
     with tempfile.TemporaryDirectory(prefix="countyolo_sam2_") as folder, context:
         images = []
         for i, f in enumerate(frames):
@@ -196,7 +203,9 @@ def count_video(model, frames, text, device, min_mass=0.2, window=3, batch_size=
                 progress("Proposal CountYOLO + phân đoạn SAM2", i + 1, len(images))
         stage_times["independent"] = time.perf_counter() - t0
         image_predictor.reset_predictor()
-        state = predictor.init_state(video_path=folder, offload_video_to_cpu=True, offload_state_to_cpu=True)
+        offload_state = device.type != "cuda"
+        state = predictor.init_state(video_path=folder, offload_video_to_cpu=True,
+                                     offload_state_to_cpu=offload_state)
         t0 = time.perf_counter()
         filtered = temporal_filter(predictor, state, independent, window, batch_size, progress)
         stage_times["short_term"] = time.perf_counter() - t0
@@ -221,5 +230,5 @@ def count_video(model, frames, text, device, min_mass=0.2, window=3, batch_size=
                 proposal_trace=proposal_trace, birth_trace=birth_trace,
                 window=window, batch_size=batch_size, mask_dedup_iou=0.85,
                 protocol="countyolo-sam2-ui-v1", sam2_config=SAM2_CONFIG,
-                sam2_precision="bfloat16" if use_bfloat16 else "float32",
+                sam2_precision=sam_precision, sam2_state_offloaded_to_cpu=offload_state,
                 pipeline_code_sha256=IMPLEMENTATION_SHA256, torch_version=torch.__version__)
