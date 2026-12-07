@@ -26,6 +26,7 @@ from models.density_yolo import DensityYOLOWorld  # noqa: E402
 from utils.clip_verify import ClipVerifier, VerifiedCounter, default_vocab, lvis_names, o365_names  # noqa: E402
 from utils.scale_zoom import _peak_boxes, density_tiled_count  # noqa: E402
 from app.video_ui import METHODS, EXNOISE, OV_BASE, OV_TUNED, run_video  # noqa: E402
+from app.image_ui import IMAGE_METHODS, count_ov_image  # noqa: E402
 
 # exnoise: exmix2 fine-tune thêm với exemplar nhiễu (FSC-147 test 17.89, chia ô 16.53), dùng cùng CLIP kiểm tra lớp
 DEFAULT_CKPT = str(EXNOISE)
@@ -44,6 +45,12 @@ _VERIFY = {"model": None, "vc": None}
 
 def get_ov_detector():
     if _OV["detector"] is None:
+        _VERIFY.update(model=None, vc=None)
+        _MODEL.update(path=None, model=None)
+        import gc
+        gc.collect()
+        if DEVICE.type == 'cuda':
+            torch.cuda.empty_cache()
         from models.ov_dquo_video_detector import load_ov_dquo_video_detector
         base = OV_BASE if OV_BASE.is_file() else OV_BASE.with_name("ovdquo_vitl14_lvis.pth")
         _OV["detector"] = load_ov_dquo_video_detector(str(base), str(OV_TUNED), device=str(DEVICE))
@@ -100,9 +107,17 @@ def draw_points(img, boxes, ids=None, radius=None):
 
 # ----------------------------------------------------------------- Ảnh
 @torch.no_grad()
-def count_image(image, text, exemplars, verify, use_tiling, ttn_thr, min_mass):
+def count_image(method, image, text, exemplars, verify, use_tiling, ttn_thr, min_mass):
     if image is None or not text.strip():
         raise gr.Error("Cần ảnh và tên vật cần đếm (vd: apples, people, penguins).")
+    if method not in IMAGE_METHODS:
+        raise gr.Error("Phương pháp ảnh không hợp lệ.")
+    if method != IMAGE_METHODS[0]:
+        try:
+            summary, annotated = count_ov_image(method, image, text, get_ov_detector())
+        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            raise gr.Error(str(exc)) from exc
+        return summary, annotated, gr.update(value=None, visible=False), gr.update(value=[], visible=False)
     model = get_model(DEFAULT_CKPT)
     img = Image.fromarray(image).convert("RGB")
     W, H = img.size
@@ -223,8 +238,9 @@ Kết quả demo phụ thuộc frame được chọn; không tự động tươn
 def build():
     with gr.Blocks(title="Counting in video") as demo:
         gr.Markdown("# Counting in video — CountYOLO · OV-DQUO + SAM 2.1 · CountFast")
-        with gr.Tab("Đếm ảnh · CountYOLO exnoise"):
-            gr.Markdown("CountYOLO dùng checkpoint exnoise; các phương pháp video được chọn trong tab Đếm video.")
+        with gr.Tab("Đếm ảnh"):
+            image_method = gr.Radio(IMAGE_METHODS, value=IMAGE_METHODS[0], label="Phương pháp ảnh")
+            gr.Markdown("CountYOLO đếm bằng density. Hai nhánh OV-DQUO dùng phần phát hiện trên ảnh: detector v2 và detector v2 + SAHI của CountFast. Tracking và ghép ID chỉ chạy ở tab video.")
             exemplars = gr.State([])
             with gr.Row():
                 with gr.Column(scale=1):
@@ -235,19 +251,23 @@ def build():
                     with gr.Row():
                         clear = gr.Button("Xoá exemplar")
                         run = gr.Button("Đếm", variant="primary")
-                    with gr.Accordion("Tuỳ chọn CountYOLO", open=False):
+                    with gr.Accordion("Tuỳ chọn CountYOLO", open=False) as countyolo_options:
                         tiling = gr.Checkbox(True, label="Chia ảnh 2×2 khi rất đông")
                         thr = gr.Slider(50, 1000, 400, step=50, label="Ngưỡng chia ô (số đếm)")
                         mm = gr.Slider(0, 0.7, 0.2, step=0.05, label="min_mass khi vẽ điểm vật")
                 with gr.Column(scale=1):
                     summary = gr.Markdown()
-                    pts = gr.Image(label="Điểm vật")
+                    pts = gr.Image(label="Kết quả: điểm vật / bounding box")
                     heat = gr.Image(label="Density")
             maps = gr.Gallery(label="Bản đồ trung gian", columns=4, height=300)
             img.select(add_exemplar, exemplars, [exemplars, ex_info])
             img.upload(lambda: ([], "Exemplar: 0/3 (để trống = tự chọn)"), None, [exemplars, ex_info])
             clear.click(lambda: ([], "Exemplar: 0/3 (để trống = tự chọn)"), None, [exemplars, ex_info])
-            inputs = [img, text, exemplars, verify, tiling, thr, mm]
+            image_method.change(
+                lambda method: [gr.update(visible=method == IMAGE_METHODS[0])] * 4,
+                image_method, [verify, countyolo_options, ex_info, clear],
+            )
+            inputs = [image_method, img, text, exemplars, verify, tiling, thr, mm]
             run.click(count_image, inputs, [summary, pts, heat, maps], concurrency_id="counting", concurrency_limit=1)
             text.submit(count_image, inputs, [summary, pts, heat, maps], concurrency_id="counting", concurrency_limit=1)
         with gr.Tab("Đếm video"):

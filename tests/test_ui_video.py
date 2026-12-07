@@ -95,10 +95,12 @@ def test_countfast_ui_uses_final_prediction(frames):
 
 def test_ui_build_and_no_removed_engines():
     from app.app import build
+    from app.image_ui import IMAGE_METHODS
     config = build().config
     radios = [c['props']['choices'] for c in config['components'] if c['type'] == 'radio']
-    assert len(radios) == 1
-    assert [c[0] for c in radios[0]] == METHODS
+    assert len(radios) == 2
+    assert [c[0] for c in radios[0]] == IMAGE_METHODS
+    assert [c[0] for c in radios[1]] == METHODS
     assert not any('Grounding DINO' in str(c['props'].get('label', '')) for c in config['components'])
 
 

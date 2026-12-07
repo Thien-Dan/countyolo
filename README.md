@@ -73,8 +73,17 @@ Sau đợt dọn local ngày 2026-11-17, `checkpoints/` giữ ba head `exnoise`,
 
 ## Đếm video trên UI: ba phương pháp báo cáo
 
-Chạy `python app/app.py` từ thư mục `countyolo`. Tab ảnh chỉ dùng CountYOLO
-checkpoint `density_head_best_vit_exnoise.pth`; tab video chọn một trong ba phương pháp:
+Chạy `python app/app.py` từ thư mục `countyolo`. Tab ảnh có ba lựa chọn:
+
+- CountYOLO exnoise: tổng density, có self-exemplar và CLIP kiểm tra lớp.
+- OV-DQUO v2 (nhánh SAM 2.1): đếm box detector ở threshold=0.26, chia ô khi >=400 box.
+- OV-DQUO v2 + SAHI (nhánh CountFast): chạy Stage 1 trên ảnh toàn cảnh và ô 2×2,
+  overlap=0.2, threshold=0.26, gộp box qua NMS IoU=0.5 và bộ lọc box có sẵn.
+
+Hai chế độ OV-DQUO trên ảnh chỉ là phần phát hiện của nhánh video, không chạy SAM 2.1,
+tracking, CLIP hậu kiểm theo track hoặc ghép ID. Số box là số đếm ảnh, không phải số
+vật duy nhất theo thời gian. Exemplar và các tùy chọn density chỉ áp dụng CountYOLO.
+Tab video chọn một trong ba phương pháp:
 
 | Phương pháp UI | Backend | Số đếm chính |
 |---|---|---|
