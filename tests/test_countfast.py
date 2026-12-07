@@ -13,6 +13,7 @@ import pytest
 from PIL import Image
 
 from countfast.config import CountFastConfig
+from countfast.pipeline import _seed_all
 from countfast.eval_benchmark import build_parser as build_eval_parser
 from countfast.run import build_parser as build_run_parser
 from countfast.stage1_sahi import (
@@ -28,6 +29,18 @@ from countfast.stage3_identity import (
     finalize_identities,
 )
 from countfast.types import FramePoints
+
+
+@pytest.mark.parametrize(('requested', 'expected'), [('cuda', 'cuda:1'), ('cuda:0', 'cuda:0'), ('cpu', 'cpu')])
+def test_device_selection_resolves_unspecified_cuda_index(monkeypatch, requested, expected):
+    import torch
+    selected = []
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(torch.cuda, 'current_device', lambda: 1)
+    monkeypatch.setattr(torch.cuda, 'set_device', lambda device: selected.append(str(device)))
+    monkeypatch.setattr(torch.cuda, 'manual_seed_all', lambda seed: None)
+    assert str(_seed_all(42, requested)) == expected
+    assert selected == ([] if requested == 'cpu' else [expected])
 
 
 def test_countfast_config_defaults_env_and_validation(monkeypatch) -> None:

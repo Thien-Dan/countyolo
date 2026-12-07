@@ -64,6 +64,8 @@ def _seed_all(seed: int, device_str: str) -> Any:
     if device.type == "cuda":
         if not torch.cuda.is_available():
             raise RuntimeError(f"Requested CUDA device {device_str!r} but CUDA is unavailable.")
+        if device.index is None:
+            device = torch.device("cuda", torch.cuda.current_device())
         torch.cuda.set_device(device)
     random.seed(seed)
     np.random.seed(seed)
