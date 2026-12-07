@@ -1,0 +1,2 @@
+# SAM 2 source/config revision used by the OV-DQUO video launcher.
+sam2 @ git+https://github.com/facebookresearch/sam2.git@2b90b9f5ceec907a1c18123530e92e794ad901a4
