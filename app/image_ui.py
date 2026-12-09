@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-IMAGE_METHODS = ["CountYOLO exnoise", "OV-DQUO v2 (nhánh SAM 2.1)", "OV-DQUO v2 + SAHI (nhánh CountFast)"]
+IMAGE_METHODS = ["CountYOLO", "OV-DQUO v2 + SAM 2.1", "OV-DQUO v2 + ByteTrack"]
 
 
 def count_ov_image(method, image, text, detector):
@@ -27,7 +27,7 @@ def count_ov_image(method, image, text, detector):
                                             use_sahi=cfg.use_sahi, grid=cfg.sahi_grid,
                                             overlap=cfg.sahi_overlap, nms_iou=cfg.nms_iou)
         boxes = np.column_stack((points.xy - points.box_wh / 2, points.xy + points.box_wh / 2))
-        note = (f"Stage 1 CountFast · threshold={cfg.threshold} · SAHI 2×2 + ảnh toàn cảnh · "
+        note = (f"Stage 1 OV-DQUO v2 · threshold={cfg.threshold} · SAHI 2×2 + ảnh toàn cảnh · "
                 f"overlap={cfg.sahi_overlap} · NMS IoU={cfg.nms_iou} · {details['sahi_slices']} ô")
     canvas = np.array(source).copy()
     for box in boxes:

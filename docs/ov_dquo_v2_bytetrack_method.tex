@@ -1,0 +1,259 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T5]{fontenc}
+\usepackage[vietnamese]{babel}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{hyperref}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    urlcolor=blue
+}
+
+\DeclareMathOperator{\IoU}{IoU}
+\DeclareMathOperator{\IoM}{IoM}
+\DeclareMathOperator{\GIoU}{GIoU}
+\DeclareMathOperator{\Area}{Area}
+\DeclareMathOperator{\MAD}{MAD}
+\DeclareMathOperator{\median}{median}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\blockdiag}{blockdiag}
+\DeclareMathOperator{\clip}{clip}
+
+\title{\textbf{Phương pháp luận: Đếm Đối tượng Video Từ vựng Mở không dùng SAM 2.1 \\ dựa trên OV-DQUO v2 và ByteTrack thích nghi}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Tổng quan bài toán \& Nguyên lý tối ưu hóa}
+
+\subsection{Phát biểu bài toán}
+Cho một chuỗi khung hình video $\mathcal{V} = \{I_1, I_2, \dots, I_T\}$ có độ phân giải không gian $W \times H$ được lấy mẫu với hệ số giãn cách thời gian $s \ge 1$ (số khung hình gốc trên mỗi bước xử lý), cùng một truy vấn văn bản từ vựng mở $q$ (\textit{open-vocabulary text prompt}). Mục tiêu của bài toán đếm đối tượng video là ước lượng tổng số thực thể đối tượng duy nhất $N^*$ thuộc lớp $q$ xuất hiện xuyên suốt chuỗi $\mathcal{V}$:
+\begin{equation}
+N^* = \bigl|\mathcal{I}_{\text{final}}(\mathcal{V}, q)\bigr|,
+\end{equation}
+trong đó $\mathcal{I}_{\text{final}}$ là tập định danh hợp nhất sau khi loại bỏ nhiễu nền, ngoại lai ngữ nghĩa và hiện tượng phân mảnh quỹ đạo do che khuất hoặc chuyển động máy quay.
+
+Thay vì lan truyền mặt nạ phân đoạn dày đặc theo từng khung hình bằng SAM~2.1 --- vốn có chi phí tính toán tỷ lệ theo tích giữa số lượng vật thể và chiều dài video --- kiến trúc đề xuất phân rã quá trình suy luận thành ba giai đoạn nối tiếp:
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+    \item \textbf{Giai đoạn 1 (Mức khung hình):} Bộ phát hiện từ vựng mở OV-DQUO~v2 trích xuất các hộp giới hạn phân tầng độ tin cậy theo hai dải (\textit{dual-band detections}).
+    \item \textbf{Giai đoạn 2 (Mức trực tuyến liên khung hình):} Bộ theo dõi trực tuyến dựa trên \textbf{ByteTrack} tích hợp bù chuyển động camera 4 bậc tự do (CMC), bộ lọc Kalman bất biến tỷ lệ và hiệu chỉnh vận tốc hướng quan sát (OC-SORT) để tạo tập các quỹ đạo ngắn tin cậy (\textit{confirmed tracklets}).
+    \item \textbf{Giai đoạn 3 (Mức toàn cục theo quỹ đạo):} Mô-đun xác thực ngữ nghĩa Zero-Shot CLIP, biểu diễn ngoại hình thưa ROI-DINOv2 kết hợp phân ngưỡng Otsu/Lower-MAD, và thuật toán hợp nhất quỹ đạo toàn cục 4 bước để thu được tập định danh duy nhất $\mathcal{I}_{\text{final}}$.
+\end{enumerate}
+
+\subsection{Hàm mất mát huấn luyện và Bài toán tối ưu suy luận}
+Hệ thống tách bạch hoàn toàn giữa \textbf{pha tiền huấn luyện ngoại tuyến} và \textbf{pha tối ưu hóa suy luận không cần huấn luyện} (\textit{training-free}):
+\begin{itemize}[leftmargin=*,itemsep=3pt]
+    \item \textbf{Pha có tham số học (chỉ tại Giai đoạn 1):} Bộ phát hiện OV-DQUO~v2 được tiền huấn luyện theo khung tối ưu ghép cặp hai phía kiểu DETR cho bài toán định vị và đếm từ vựng mở:
+    \begin{equation}
+    \mathcal{L}_{\text{det}} = \lambda_{\text{cls}}\,\mathcal{L}_{\text{focal}}(c, c^*) + \lambda_{L_1}\,\|\mathbf{b} - \mathbf{b}^*\|_1 + \lambda_{\text{GIoU}}\,\bigl(1 - \GIoU(\mathbf{b}, \mathbf{b}^*)\bigr),
+    \end{equation}
+    trong đó $(c, \mathbf{b})$ và $(c^*, \mathbf{b}^*)$ lần lượt là xác suất phân loại theo văn bản và tọa độ hộp giới hạn dự đoán/nhãn thật sau phép gán Hungary tối ưu; $\lambda_{\text{cls}}, \lambda_{L_1}, \lambda_{\text{GIoU}} > 0$ là các trọng số cân bằng.
+    \item \textbf{Pha không huấn luyện (toàn bộ Giai đoạn 2 và Giai đoạn 3):} Không tồn tại hàm mất mát lan truyền ngược; toàn bộ mạng trích xuất đặc trưng (DINOv2, EVA02-CLIP) đều được đóng băng. Thay vào đó, đường ống giải quyết tuần tự các bài toán tối ưu cấu trúc tại thời điểm suy luận: (i) ước lượng đồng dạng camera bền vững qua cực tiểu hóa sai số tái chiếu RANSAC, (ii) lọc Kalman tối ưu theo nghĩa MMSE, (iii) quy hoạch gán ghép tuyến tính (\textit{Linear Sum Assignment}) hai pha của ByteTrack, (iv) cực đại hóa phương sai giữa các lớp theo Otsu, và (v) gán ghép toàn cục giữa các phân đoạn quỹ đạo.
+\end{itemize}
+
+\section{Giai đoạn 1: Phát hiện đối tượng từ vựng mở ở mức khung hình (Sơ lược)}
+
+Tại mỗi khung hình $I_t$ ($t = 1, \dots, T$), bộ phát hiện OV-DQUO~v2 sinh ra tập các cặp hộp giới hạn và điểm tin cậy $\{(\mathbf{b}_d, c_d)\}$ khớp với truy vấn $q$, với $\mathbf{b}_d = (x_1, y_1, x_2, y_2)$ và $c_d \in [0, 1]$. Hệ thống hỗ trợ tùy chọn cắt lát chồng lấn đa tỷ lệ ($2 \times 2$ ô với tỷ lệ chồng lấn $0.20$) kết hợp suy luận toàn khung nhằm cải thiện độ nhạy đối với đối tượng nhỏ ở xa.
+
+Sau bước triệt tiêu cực đại không gian toàn cục ($\tau_{\text{NMS}} = 0.50$) và khử hộp lồng nhau, tập phát hiện tại khung hình $t$ được phân hoạch thành hai dải tin cậy tách biệt phục vụ Giai đoạn 2:
+\begin{equation}
+\mathcal{D}_t^{\text{high}} = \bigl\{d \in \mathcal{D}_t \;\big|\; c_d \ge \tau_{\text{high}}\bigr\}, \qquad
+\mathcal{D}_t^{\text{low}} = \bigl\{d \in \mathcal{D}_t \;\big|\; \tau_{\text{low}} \le c_d < \tau_{\text{high}}\bigr\},
+\end{equation}
+với $\tau_{\text{high}} = 0.26$ và $\tau_{\text{low}} = 0.15$. Nhằm giữ tập $\mathcal{D}_t^{\text{low}}$ đóng vai trò thuần túy là ứng viên cứu vớt đối tượng bị che khuất mà không gây nhiễu trùng lặp quanh hộp rõ nét, mọi ứng viên $l \in \mathcal{D}_t^{\text{low}}$ bị loại bỏ nếu bị che phủ đáng kể bởi ít nhất một hộp $h \in \mathcal{D}_t^{\text{high}}$:
+\begin{equation}
+\IoU(\mathbf{b}_l, \mathbf{b}_h) \ge 0.50 \quad \lor \quad \IoM(\mathbf{b}_l, \mathbf{b}_h) \ge 0.70, \qquad
+\IoM(\mathbf{b}_l, \mathbf{b}_h) = \frac{\Area(\mathbf{b}_l \cap \mathbf{b}_h)}{\min\bigl(\Area(\mathbf{b}_l), \Area(\mathbf{b}_h)\bigr)}.
+\end{equation}
+
+\section{Giai đoạn 2: Theo dõi trực tuyến theo ByteTrack tích hợp Bù chuyển động Camera}
+
+Giai đoạn 2 thay thế hoàn toàn mô-đun theo dõi mặt nạ SAM~2.1 bằng một bộ theo dõi hộp giới hạn trực tuyến xoay quanh cơ chế liên kết hai pha của ByteTrack, được gia cố bởi bù chuyển động camera, bộ lọc Kalman bất biến tỷ lệ và hiệu chỉnh vận tốc hướng quan sát.
+
+\subsection{Bù chuyển động Camera 4 bậc tự do (4-DoF CMC)}
+Giữa cặp khung hình liên tiếp $(I_{t-1}, I_t)$, hệ thống trích xuất tối đa $250$ điểm đặc trưng góc Shi--Tomasi và theo dõi bằng luồng quang học thưa đa tầng Lucas--Kanade để thu được tập cặp điểm tương ứng $\{(\mathbf{u}_m^{(t-1)}, \mathbf{u}_m^{(t)})\}_{m=1}^M$. Phép biến đổi đồng dạng 4 bậc tự do $A_t = [R_t \mid \mathbf{t}_t] \in \mathbb{R}^{2 \times 3}$ (gồm góc xoay $\theta_t$, thu phóng đẳng hướng $\sigma_t = \sqrt{\det R_t}$ và tịnh tiến $\mathbf{t}_t$) được ước lượng thông qua \textbf{RANSAC} cực tiểu hóa sai số tái chiếu:
+\begin{equation}
+\min_{R_t,\, \mathbf{t}_t} \sum_{m \in \mathcal{M}_{\text{in}}} \rho_{\text{trunc}}\!\left(\bigl\|\mathbf{u}_m^{(t)} - \bigl(R_t \mathbf{u}_m^{(t-1)} + \mathbf{t}_t\bigr)\bigr\|_2^2\right), \qquad
+R_t = \sigma_t \begin{bmatrix} \cos\theta_t & -\sin\theta_t \\ \sin\theta_t & \cos\theta_t \end{bmatrix},
+\end{equation}
+với ngưỡng nội lai $3.0$~px. Phép biến đổi $A_t$ chỉ được chấp nhận khi thỏa mãn các điều kiện ổn định hình học:
+\begin{equation}
+\frac{|\mathcal{M}_{\text{in}}|}{M} \ge 0.35, \qquad 0.85 \le \sigma_t \le 1.15, \qquad \|\mathbf{t}_t\|_2 \le 0.35 \max(W, H),
+\end{equation}
+ngược lại sẽ hồi quy về biến đổi đồng nhất $[I_2 \mid \mathbf{0}]$. Đồng thời, tỷ lệ dịch chuyển camera trung vị trên toàn video được ghi nhận là:
+\begin{equation}
+\bar{\delta}_{\text{cam}} = \median_{t} \frac{\|\mathbf{t}_t\|_2}{\sqrt{W^2 + H^2}}.
+\end{equation}
+
+\subsection{Bộ lọc Kalman bất biến tỷ lệ \& Hiệu chỉnh vận tốc hướng quan sát}
+Mỗi quỹ đạo $i$ được biểu diễn qua véc-tơ trạng thái $8$ chiều tại bước $t$:
+\begin{equation}
+\mathbf{x}_t = \bigl[c_x,\; c_y,\; w,\; h,\; v_x,\; v_y,\; v_w,\; v_h\bigr]^\top \in \mathbb{R}^8,
+\end{equation}
+trong đó $(c_x, c_y)$ là tọa độ tâm, $(w, h)$ là kích thước hộp, và $(v_x, v_y, v_w, v_h)$ là các thành phần vận tốc.
+
+\paragraph{Biến đổi CMC lên trạng thái và hiệp phương sai.} Trước bước dự đoán ở khung hình $t$, trạng thái $(\mathbf{x}_{t-1}, P_{t-1})$ được ánh xạ sang hệ quy chiếu của $I_t$:
+\begin{equation}
+\tilde{\mathbf{x}}_{t-1} = \mathcal{T}_t \mathbf{x}_{t-1} + \mathbf{b}_t, \qquad
+\tilde{P}_{t-1} = \mathcal{T}_t P_{t-1} \mathcal{T}_t^\top,
+\end{equation}
+với $\mathcal{T}_t = \blockdiag(R_t, \sigma_t I_2, R_t, \sigma_t I_2) \in \mathbb{R}^{8 \times 8}$ và $\mathbf{b}_t = [\mathbf{t}_t^\top, \mathbf{0}_6^\top]^\top$.
+
+\paragraph{Dự đoán trạng thái bất biến tỷ lệ.} Nếu quỹ đạo đang bị mất dấu ($m_i > 0$), vận tốc kích thước được đặt về $0$ và vận tốc vị trí suy giảm theo hệ số $0.85$ để chống trôi dạt khi che khuất:
+\begin{equation}
+v_w \leftarrow 0, \quad v_h \leftarrow 0, \qquad \begin{bmatrix} v_x \\ v_y \end{bmatrix} \leftarrow 0.85 \begin{bmatrix} v_x \\ v_y \end{bmatrix} \quad (\text{khi } m_i > 0).
+\end{equation}
+Với ma trận chuyển trạng thái vận tốc hằng $F = \begin{bmatrix} I_4 & I_4 \\ 0 & I_4 \end{bmatrix}$ và ma trận quan sát $H = [I_4 \mid 0_{4\times 4}]$, bước dự đoán và cập nhật Kalman là:
+\begin{gather}
+\hat{\mathbf{x}}_{t|t-1} = F \tilde{\mathbf{x}}_{t-1}, \qquad P_{t|t-1} = F \tilde{P}_{t-1} F^\top + Q_t, \\
+K_t = P_{t|t-1} H^\top \bigl(H P_{t|t-1} H^\top + R_t^{\text{meas}}\bigr)^{-1}, \\
+\hat{\mathbf{x}}_{t|t} = \hat{\mathbf{x}}_{t|t-1} + K_t \bigl(\mathbf{z}_t - H\hat{\mathbf{x}}_{t|t-1}\bigr), \qquad P_{t|t} = \bigl(I_8 - K_t H\bigr) P_{t|t-1},
+\end{gather}
+trong đó các ma trận nhiễu tỷ lệ trực tiếp với kích thước tức thời $(w, h)$ để bảo toàn tính bất biến tỷ lệ:
+\begin{align}
+Q_t &= \diag\bigl((0.05w)^2, (0.05h)^2, (0.05w)^2, (0.05h)^2, \nonumber \\
+&\qquad\qquad (0.00625w)^2, (0.00625h)^2, (0.00625w)^2, (0.00625h)^2\bigr), \\
+R_t^{\text{meas}} &= \diag\bigl((0.05w)^2, (0.05h)^2, (0.05w)^2, (0.05h)^2\bigr).
+\end{align}
+
+\paragraph{Hiệu chỉnh vận tốc hướng quan sát (OC-SORT).} Khi một quỹ đạo được liên kết lại sau khoảng mất dấu $g = t - t_{\text{last}} \ge 2$ khung hình, véc-tơ vận tốc tâm được hiệu chỉnh bằng hướng nối giữa vị trí quan sát cuối đã hiệu chỉnh CMC $\tilde{\mathbf{p}}_{\text{last}}$ và quan sát mới $\mathbf{p}_t$:
+\begin{equation}
+\mathbf{v}_{\text{obs}} = \mathrm{clip\_norm}\!\left(\frac{\mathbf{p}_t - \tilde{\mathbf{p}}_{\text{last}}}{g},\; 0.5\sqrt{w^2 + h^2}\right), \qquad
+\begin{bmatrix} v_x \\ v_y \end{bmatrix} \leftarrow 0.5 \begin{bmatrix} v_x \\ v_y \end{bmatrix} + 0.5\,\mathbf{v}_{\text{obs}}.
+\end{equation}
+
+\subsection{Bán kính liên kết chuẩn hóa theo tỷ lệ \& thời gian}
+Bán kính ngưỡng không gian cơ sở $r_0 = 50$~px (hiệu chuẩn tại độ rộng tham chiếu $640$~px) được chuẩn hóa cho từng đối tượng kích thước $(w_i, h_i)$ và hệ số lấy mẫu thời gian $s$:
+\begin{equation}
+r_i = r_0 \cdot \min\!\left(\frac{\sqrt{w_i^2 + h_i^2} / \rho}{128},\; 2.0\right) \cdot \rho \cdot \sqrt{\max(1, s)}, \qquad \rho = \frac{W}{640}.
+\end{equation}
+Đối với quỹ đạo đã xác nhận đang mất dấu $m_i$ khung hình liên tiếp, bán kính tìm kiếm hiệu dụng được mở rộng có giới hạn trên nhằm hạn chế bắt nhầm người lân cận trong đám đông:
+\begin{equation}
+r_i^{\text{eff}} = r_i \bigl(1 + 0.08\,\min(m_i, 4)\bigr).
+\end{equation}
+
+\subsection{Hàm chi phí liên kết \& Cơ chế gán ghép hai pha theo ByteTrack}
+Với mỗi cặp quỹ đạo $i$ và hộp phát hiện $j$, tính độ chồng lấn $\IoU_{ij}$, khoảng cách tâm $d_{ij} = \|\hat{\mathbf{p}}_i - \mathbf{p}_j\|_2$, và tỷ lệ diện tích đối xứng $\gamma_{ij} = \max(\hat{A}_i / A_j, A_j / \hat{A}_i)$. Chi phí gán ghép tổng hợp được xác định bởi:
+\begin{equation}
+C_{ij} = \clip\!\left(0.45\,(1 - \IoU_{ij}) + 0.40\,\min\!\left(\frac{d_{ij}}{r_i^{\text{eff}}},\; 1\right) + 0.15\,\min\!\left(\frac{\max(\gamma_{ij} - 1, 0)}{1.5},\; 1\right),\; 0,\; 1\right).
+\end{equation}
+Tại mỗi lượt gán, hệ thống giải bài toán gán ghép hai phía $1\text{-}1$ tối ưu bằng thuật toán Hungary trên tập cặp hợp lệ $\mathcal{G}$:
+\begin{equation}
+\min_{X \in \{0,1\}^{M \times N}} \sum_{i=1}^M \sum_{j=1}^N C_{ij} X_{ij} \qquad \text{s.t.} \quad \sum_{j=1}^N X_{ij} \le 1,\;\; \sum_{i=1}^M X_{ij} \le 1,\;\; X_{ij} = 0\;\; \forall (i,j) \notin \mathcal{G}.
+\end{equation}
+Mỗi khung hình $t$ thực thi tuần tự ba lượt gán theo kiến trúc ByteTrack:
+\begin{enumerate}[leftmargin=*,itemsep=3pt]
+    \item \textbf{Lượt 1 ($\mathcal{T}_{\text{conf}} \leftrightarrow \mathcal{D}_t^{\text{high}}$):} Ghép các quỹ đạo đã xác nhận với phát hiện tin cậy cao trong cổng:
+    \begin{equation}
+    \mathcal{G}_1 = \Bigl\{(i, j) \;\Big|\; \bigl(d_{ij} \le \alpha_m\, r_i^{\text{eff}} \;\land\; (\IoU_{ij} \ge 0.15 \lor \gamma_{ij} \le 2.5)\bigr) \;\lor\; \bigl(\IoU_{ij} \ge 0.30 \;\land\; \gamma_{ij} \le 2.2\bigr)\Bigr\},
+    \end{equation}
+    với $\alpha_m = 0.70$ nếu $m_i \ge 2$ và $\alpha_m = 1.0$ trong trường hợp còn lại.
+    \item \textbf{Lượt 2 — Cốt lõi ByteTrack ($\mathcal{T}_{\text{conf, unm}}^{(m \le 3)} \leftrightarrow \mathcal{D}_t^{\text{low}}$):} Cứu vớt các quỹ đạo xác nhận chưa ghép ở Lượt 1 ($m_i \le 3$) bằng các hộp tin cậy thấp $\mathcal{D}_t^{\text{low}}$ dưới cổng chồng lấn chặt chẽ nhằm ngăn chặn hiện tượng cướp định danh tại $\IoU = 0$:
+    \begin{equation}
+    \mathcal{G}_2 = \Bigl\{(i, j) \;\Big|\; d_{ij} \le 0.75\, r_i^{\text{eff}} \;\land\; \IoU_{ij} \ge 0.20 \;\land\; \gamma_{ij} \le 2.0\Bigr\}.
+    \end{equation}
+    \item \textbf{Lượt 3 ($\mathcal{T}_{\text{tent}} \leftrightarrow \mathcal{D}_{t,\text{rem}}^{\text{high}}$):} Ghép các quỹ đạo tạm thời với phần còn lại của $\mathcal{D}_t^{\text{high}}$ trong cổng $(d_{ij} \le r_i) \land (\IoU_{ij} \ge 0.15 \lor \gamma_{ij} \le 2.2)$.
+\end{enumerate}
+
+\subsection{Lọc bền vững \& Ngăn sinh quỹ đạo trùng lặp}
+Các phát hiện tin cậy cao còn dư sau Lượt 1 và Lượt 3 chỉ được phép khởi tạo quỹ đạo mới nếu không trùng lặp với các hộp đã ghép $\mathbf{b}_{\text{ref}}$ trong cùng khung hình:
+\begin{equation}
+\IoU(\mathbf{b}_d, \mathbf{b}_{\text{ref}}) \ge 0.55 \quad \lor \quad \bigl(\IoM(\mathbf{b}_d, \mathbf{b}_{\text{ref}}) \ge 0.75 \;\land\; \gamma(\mathbf{b}_d, \mathbf{b}_{\text{ref}}) \le 2.2\bigr).
+\end{equation}
+Mỗi quỹ đạo mới phải tích lũy tối thiểu $w = 3$ lần khớp liên tiếp để chuyển sang trạng thái xác nhận (\textit{persistence filter}), loại bỏ hoàn toàn nhiễu phát hiện thoáng qua. Các quỹ đạo xác nhận được duy trì bộ nhớ tối đa $m_{\max} = 12$ khung hình mất dấu liên tiếp.
+
+\section{Giai đoạn 3: Xác thực ngữ nghĩa \& Hợp nhất định danh toàn cục}
+
+\subsection{Xác thực ngữ nghĩa Zero-Shot bằng EVA02-CLIP}
+Đối với mỗi quỹ đạo xác nhận $k \in \mathcal{T}_{\text{raw}}$, hệ thống lấy mẫu thưa tối đa $3$ khung hình, cắt vùng ngữ cảnh hình vuông cạnh $1.35\max(w, h)$ và mã hóa qua EVA02-CLIP-L/14-336 để thu được biểu diễn trung bình chuẩn hóa $L_2$ ký hiệu $\mathbf{e}_k^{\text{clip}}$. Truy vấn mục tiêu $q$ được mã hóa thành véc-tơ $\mathbf{t}^+$, đối chiếu với tập $B$ khái niệm nền phổ biến $\mathcal{B} = \{\mathbf{t}_1^-, \dots, \mathbf{t}_B^-\}$ (mặt tiền cửa sổ, tường, đèn, hàng rào, biển báo, mặt đường, cây cối, v.v.).
+
+Nhằm tránh xung đột khi chính truy vấn $q$ thuộc nhóm khái niệm nền, tập khái niệm nền chủ động được lọc qua cơ chế tự loại trừ:
+\begin{equation}
+\mathcal{B}_{\text{act}} = \bigl\{b \in \mathcal{B} \;\big|\; \langle \mathbf{t}_b^-, \mathbf{t}^+ \rangle < 0.55\bigr\}.
+\end{equation}
+Điểm tương đồng dương $s_k^+ = \langle \mathbf{e}_k^{\text{clip}}, \mathbf{t}^+ \rangle$ và điểm nền cực đại $s_k^- = \max_{b \in \mathcal{B}_{\text{act}}} \langle \mathbf{e}_k^{\text{clip}}, \mathbf{t}_b^- \rangle$ được dùng để loại bỏ dương tính giả nền trước khi chọn mỏ neo theo điều kiện có ngưỡng sàn bảo vệ lệch miền:
+\begin{equation}
+\text{Reject}_{\text{CLIP}}(k) \iff \bigl(s_k^- \ge 0.24\bigr) \;\land\; \bigl(s_k^- - s_k^+ \ge 0.03\bigr).
+\end{equation}
+
+\subsection{Biểu diễn ROI-DINOv2 thưa \& Lọc ngoại lai thích nghi}
+Trên các quỹ đạo vượt qua kiểm tra CLIP, mô-đun DINOv2-small trích xuất đặc trưng trên tối đa $5$ khung hình thưa $\mathcal{S}_k$ mỗi quỹ đạo (độ phức tạp $O(|\mathcal{T}|)$). Tại mỗi khung hình $t \in \mathcal{S}_k$, lưới token không gian kích thước $G_h \times G_w$ trên vùng cắt mở rộng $+15\%$ được gộp có trọng số theo phần giao với hộp giới hạn:
+\begin{equation}
+w_{u,v} = 0.15 + 0.85 \cdot \mathrm{frac\_overlap}(\text{patch}_{u,v}, \mathbf{b}_{k,t}), \qquad
+\hat{\mathbf{f}}_{k,t} = \frac{\sum_{u,v} w_{u,v}\,\mathbf{h}_{u,v}^{(k,t)}}{\left\|\sum_{u,v} w_{u,v}\,\mathbf{h}_{u,v}^{(k,t)}\right\|_2}, \qquad
+\mathbf{f}_k = \frac{\sum_{t \in \mathcal{S}_k} \hat{\mathbf{f}}_{k,t}}{\left\|\sum_{t \in \mathcal{S}_k} \hat{\mathbf{f}}_{k,t}\right\|_2}.
+\end{equation}
+Tương tự, các véc-tơ đầu mút $\mathbf{f}_k^{\text{start}}$ và $\mathbf{f}_k^{\text{end}}$ được tính trên tối đa $2$ quan sát đầu/cuối.
+
+Từ tập quỹ đạo có bằng chứng trên suy luận toàn khung, phân ngưỡng Otsu trên độ tin cậy phát hiện trung vị $\bar{c}_k$ chọn ra tập mỏ neo $\mathcal{A}$ ($|\mathcal{A}| \ge 2$). Độ tương đồng ngoại hình với mỏ neo (đánh giá \textit{leave-one-out} nếu $k \in \mathcal{A}$) và điểm kết hợp ngữ nghĩa của quỹ đạo $k$ được tính như sau:
+\begin{equation}
+a_k = \max_{j \in \mathcal{A} \setminus \{k\}} \langle \mathbf{f}_k, \mathbf{f}_j \rangle, \qquad
+z_k = 0.40\,\bar{c}_k + 0.60\,\clip(a_k, 0, 1).
+\end{equation}
+Để phân tách nhóm đối tượng thật và ngoại lai trên phân phối $\{z_k\}$, hàm mục tiêu phương sai giữa hai lớp của \textbf{Otsu} được cực đại hóa:
+\begin{equation}
+\tau_{\text{Otsu}} = \arg\max_{\tau} \Bigl[n_0(\tau)\,n_1(\tau)\,\bigl(\mu_1(\tau) - \mu_0(\tau)\bigr)^2\Bigr].
+\end{equation}
+Nếu phân phối lưỡng đỉnh rõ rệt ($\mu_1 - \mu_0 \ge 0.15 \land \sigma_z \ge 0.06$), ngưỡng cắt là $\tau_{\text{Otsu}}$; ngược lại, hệ thống chuyển sang ngưỡng ngoại lai bền vững \textbf{Lower-MAD}:
+\begin{equation}
+\tau_{\text{MAD}} = \median(z) - 2.5\,\median\bigl(|z_k - \median(z)|\bigr),
+\end{equation}
+kèm bảo vệ cho các quỹ đạo có tương đồng DINOv2 cao ($a_k \ge \mu_a - 1.5\,\MAD_a$) hoặc tồn tại bền vững dài hạn.
+
+\subsection{Hợp nhất quỹ đạo toàn cục 4 bước (Global Tracklet Stitching)}
+Ngưỡng cosine thích nghi được hiệu chuẩn tự động từ độ tương đồng từng cặp giữa các mỏ neo $\mathcal{A}$:
+\begin{equation}
+\mu_{\text{pair}} = \median_{i < j \in \mathcal{A}} \langle \mathbf{f}_i, \mathbf{f}_j \rangle, \qquad
+\tau_{\cos} = \clip\bigl(\mu_{\text{pair}} + \max(\MAD_{\text{pair}}, 0.05),\; 0.62,\; 0.84\bigr).
+\end{equation}
+Các phân đoạn giữ lại $\mathcal{K}$ trải qua 4 bước hợp nhất tuần tự trên đồ thị:
+\begin{enumerate}[leftmargin=*,itemsep=3pt]
+    \item \textbf{Bước 3A (Trùng lặp song song):} Gộp cặp $(a, b)$ cùng xuất hiện $\ge \max(3, \lceil 0.70\min(L_a, L_b)\rceil)$ khung hình với $\widetilde{\IoU} \ge 0.45$ (hoặc $\widetilde{\IoM} \ge 0.65$, tỷ lệ diện tích $\in [0.45, 2.2]$) và $\langle \mathbf{f}_a, \mathbf{f}_b \rangle \ge \tau_{\cos}$ theo chi phí:
+    \begin{equation}
+    C_{ab}^{\text{par}} = 0.5\bigl(1 - \max(\widetilde{\IoU}, 0.7\,\widetilde{\IoM})\bigr) + 0.5\bigl(1 - \langle \mathbf{f}_a, \mathbf{f}_b \rangle\bigr).
+    \end{equation}
+    \item \textbf{Bước 3B (Chuyển giao chồng lấn ngắn):} Giải ghép cặp Hungary $1\text{-}1$ cho các cặp giao nhau $1$--$4$ khung hình tại biên ($t_a^{\text{start}} < t_b^{\text{start}} \le t_a^{\text{end}} < t_b^{\text{end}}$) thỏa $\widetilde{\IoU} \ge 0.30 \lor \widetilde{\IoM} \ge 0.60$ và $\langle \mathbf{f}_a^{\text{end}}, \mathbf{f}_b^{\text{start}} \rangle \ge \tau_{\cos}$, dùng chung chi phí $C_{ab}^{\text{par}}$.
+    \item \textbf{Bước 3C (Nối quỹ đạo gián đoạn):} Xét các cặp rời nhau cách nhau $1 \le g = t_b^{\text{start}} - t_a^{\text{end}} \le g_{\max}$ ($g_{\max}=26$). Vận tốc cuối $\mathbf{v}_a$ ước lượng từ tối đa $4$ quan sát cuối (chặn tại $0.5\sqrt{w^2 + h^2}$) dùng để tính khoảng cách chuẩn hóa theo kích thước $s_{ab} = \max(\|\mathbf{b}_a^{\text{end}}\|, \|\mathbf{b}_b^{\text{start}}\|)$:
+    \begin{equation}
+    \tilde{d}_{ab} = \frac{\min\bigl(\|\mathbf{p}_a^{\text{end}} + \mathbf{v}_a g - \mathbf{p}_b^{\text{start}}\|_2,\; \|\mathbf{p}_a^{\text{end}} - \mathbf{p}_b^{\text{start}}\|_2\bigr)}{s_{ab}} \le d_{\max}(g) = d_0\bigl(1 + 0.15\min(g, 10)\bigr).
+    \end{equation}
+    Khi tỷ lệ diện tích $\in [0.45, 2.2]$ và $\langle \mathbf{f}_a^{\text{end}}, \mathbf{f}_b^{\text{start}} \rangle \ge \tau_{\cos}$, giải gán Hungary $1\text{-}1$ cực tiểu hóa:
+    \begin{equation}
+    C_{ab}^{\text{gap}} = 0.45\,\frac{\tilde{d}_{ab}}{d_{\max}(g)} + 0.50\,\bigl(1 - \langle \mathbf{f}_a^{\text{end}}, \mathbf{f}_b^{\text{start}} \rangle\bigr) + 0.05\,\frac{g}{g_{\max}}.
+    \end{equation}
+    \item \textbf{Bước 3D (Tái xuất hiện khi camera di chuyển mạnh):} Kích hoạt khi $\bar{\delta}_{\text{cam}} \ge 0.008$ cho các cặp có khoảng trống dài $g > g_{\max}$, tỷ lệ diện tích $\in [0.40, 2.5]$ và tương đồng ngoại hình chặt chẽ $\langle \mathbf{f}_a, \mathbf{f}_b \rangle \ge \tau_{\text{rev}} \in [0.84, 0.94]$, giải Hungary cực tiểu hóa $C_{ab}^{\text{rev}} = 1 - \langle \mathbf{f}_a, \mathbf{f}_b \rangle$.
+\end{enumerate}
+Bao đóng bắc cầu trên tập liên kết 3A--3D tạo thành tập định danh gốc duy nhất $\mathcal{I}_{\text{final}}$, từ đó suy ra số đếm cuối cùng $N^* = |\mathcal{I}_{\text{final}}|$.
+
+\section{Tổng hợp ký hiệu và tham số cốt lõi}
+
+\begin{table}[h!]
+\centering
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Ký hiệu} & \textbf{Mặc định} & \textbf{Giai đoạn} & \textbf{Vai trò toán học / thuật toán} \\
+\midrule
+$\tau_{\text{high}},\; \tau_{\text{low}}$ & $0.26,\; 0.15$ & Stage 1 \& 2 & Phân tách dải phát hiện tin cậy cao và tập cứu vớt ByteTrack \\
+$\sigma_t,\; \mathbf{t}_t$ & RANSAC & Stage 2 (CMC) & Hệ số thu phóng và tịnh tiến 4-DoF biến đổi trạng thái Kalman \\
+$r_0,\; r_i^{\text{eff}}$ & $50.0$~px & Stage 2 & Bán kính liên kết chuẩn hóa theo kích thước hộp, bước $s$ và $m_i$ \\
+$w,\; m_{\max}$ & $3,\; 12$ & Stage 2 & Cửa sổ bền vững xác nhận quỹ đạo và tuổi thọ mất dấu tối đa \\
+$\IoU_{\text{pass2}}$ & $\ge 0.20$ & Stage 2 & Ràng buộc chồng lấn ở Lượt 2 ByteTrack chống cướp định danh \\
+$s_{\text{neg}}^{\min},\; \Delta s_{\text{clip}}$ & $0.24,\; 0.03$ & Stage 3 (CLIP) & Ngưỡng sàn nền và biên chênh lệch loại dương tính giả ngữ nghĩa \\
+$z_k$ & $0.40\bar{c}_k + 0.60\clip(a_k,0,1)$ & Stage 3 (DINO) & Điểm ngữ nghĩa tổng hợp giữa độ tin cậy và tương đồng mỏ neo \\
+$\tau_{\text{Otsu}},\; \tau_{\text{MAD}}$ & Thích nghi & Stage 3 & Ngưỡng cực đại hóa phương sai Otsu hoặc ngưỡng ngoại lai MAD \\
+$g_{\max},\; \tau_{\cos},\; \tau_{\text{rev}}$ & $26,\; [0.62,0.84],\; [0.84,0.94]$ & Stage 3 & Khoảng trống tối đa và ngưỡng cosine nối đứt gãy / tái xuất hiện \\
+\bottomrule
+\end{tabular}
+\caption{Bảng tổng hợp các ký hiệu và siêu tham số cốt lõi của đường ống OV-DQUO~v2 + ByteTrack.}
+\end{table}
+
+\end{document}

@@ -1,0 +1,151 @@
+\subsection{OV-DQUO v2 + ByteTrack}
+
+% Use this fragment inside the main Beamer document.
+% Keep the figures under graphics/OV_DQUO_ByteTrack relative to the main file.
+
+\begin{frame}{CountFast \textbar{} Từ video và truy vấn đến số đếm}
+  \centering
+  \includegraphics[
+    width=\linewidth,height=0.72\textheight,keepaspectratio
+  ]{graphics/OV_DQUO_ByteTrack/pipeline.png}
+
+  \medskip
+  {\small OV-DQUO v2 phát hiện đối tượng theo truy vấn, ByteTrack duy trì ID,
+  rồi hậu xử lý toàn video để đếm các đối tượng duy nhất.\par}
+
+  \note{Đầu vào là video và một truy vấn văn bản, ví dụ \texttt{penguin}.
+  Chỉ vào ba khối theo chiều mũi tên. Stage 1 tạo các box ứng viên và chia
+  chúng theo độ tin cậy. Stage 2 nối box theo từng frame. Stage 3 nhìn lại
+  toàn bộ video để lọc nhiễu và hợp nhất các ID trùng.}
+\end{frame}
+
+\begin{frame}{Stage 2 \textbar{} ByteTrack giữ ID qua các khung hình}
+  \centering
+  \includegraphics[
+    width=\linewidth,height=0.72\textheight,keepaspectratio
+  ]{graphics/OV_DQUO_ByteTrack/stage2.png}
+
+  \medskip
+  {\small Ví dụ \texttt{penguins\_1}: ở frame 27, ID 6 được ghép với
+  box điểm \(0.796\), còn ID 9 được cứu bằng box điểm \(0.196\).\par}
+
+  \note{Bên trái là các track đang có ở frame 26 và các box detector
+  trả về ở frame 27. CMC và Kalman dự đoán vị trí box ở frame 27.
+  Hai số 0.796 và 0.196 là độ tin cậy của detector. ID 6 đi qua lượt
+  ghép điểm cao. ID 9 được kiểm tra ở lượt cứu track bằng box điểm thấp.}
+\end{frame}
+
+\begin{frame}{Stage 2 \textbar{} Dự đoán chuyển động và ghép box}
+  \small
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.47\textwidth}
+      \begin{block}{1. Dự đoán bằng CMC và Kalman}
+        CMC đưa tọa độ sang frame hiện tại bằng phép biến đổi 4 bậc tự do.
+        \[
+          T_t(\mathbf p)=s_tR(\theta_t)\mathbf p+\mathbf d_t
+        \]
+        Bốn tham số gồm góc quay, hệ số thu phóng và hai độ tịnh tiến.
+        \medskip
+
+        Kalman dự đoán trạng thái từ trạng thái đã bù chuyển động
+        \(\widetilde{\mathbf x}_{t-1}\).
+        \[
+          \widehat{\mathbf x}_{t\mid t-1}
+          =F\widetilde{\mathbf x}_{t-1}
+        \]
+      \end{block}
+    \end{column}
+    \begin{column}{0.49\textwidth}
+      \begin{block}{2. Ghép theo chi phí hình học}
+        \(\mathrm{IoU}_{ij}\) đo độ chồng lấn giữa box dự đoán \(i\)
+        và box phát hiện \(j\).
+        \[
+        \begin{aligned}
+          C_{ij}={}&0.45(1-\mathrm{IoU}_{ij})\\
+                   &+0.40\,\bar d_{ij}+0.15\,\bar a_{ij}
+        \end{aligned}
+        \]
+        \(\bar d\) và \(\bar a\) là phạt lệch tâm và lệch diện tích đã chuẩn hóa.
+        \medskip
+
+        \textbf{Lượt 1} ghép box có điểm \(\ge 0.26\).\par
+        \textbf{Lượt 2} cứu track chưa ghép bằng box có điểm trong
+        \([0.15,0.26)\), với \(\mathrm{IoU}\ge 0.20\) và các cổng hình học.
+      \end{block}
+    \end{column}
+  \end{columns}
+
+  \note{CMC là bù chuyển động camera. Kalman còn theo dõi tâm, kích thước
+  hộp và các vận tốc tương ứng. Hungarian tìm phép gán một-một trên
+  các cặp vượt cổng hình học. Sau hai lượt chính, lượt xác nhận dùng các
+  phát hiện điểm cao còn lại để ghép với track tạm thời.}
+\end{frame}
+
+\begin{frame}{Stage 3 \textbar{} Lọc và hợp nhất tracklet trên toàn video}
+  \centering
+  \includegraphics[
+    width=\linewidth,height=0.72\textheight,keepaspectratio
+  ]{graphics/OV_DQUO_ByteTrack/stage3.png}
+
+  \medskip
+  {\small Ví dụ \texttt{penguins\_1}: 47 tracklet đầu vào,
+  29 qua lọc và 0 cặp được nối. Số đếm dự đoán là 29.\par}
+
+  \note{Một tracklet là một đoạn quỹ đạo mang cùng ID.
+  EVA02-CLIP so ảnh với nội dung truy vấn và các mô tả nền.
+  ROI-DINOv2 kết hợp độ tin cậy và ngoại hình để loại tiếp tracklet
+  đáng nghi. Sơ đồ ID A và ID B minh họa cách nối khi có cặp hợp lệ.
+  Với clip này, cả 18 tracklet bị loại đều đến từ bước lọc ngoại hình.}
+\end{frame}
+
+\begin{frame}{Stage 3 \textbar{} Từ điểm tracklet đến số ID cuối}
+  \small
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.54\textwidth}
+      \begin{block}{Lọc ngữ nghĩa và ngoại hình}
+        \textbf{EVA02-CLIP.} Loại track \(k\) nếu đồng thời
+        \[
+          s_k^- \ge 0.24
+          \quad\text{và}\quad
+          s_k^- - s_k^+ \ge 0.03.
+        \]
+        \(s_k^+\) là độ giống truy vấn, \(s_k^-\) là điểm nền cao nhất
+        trong các mô tả còn được xét.
+        \medskip
+
+        \textbf{ROI-DINOv2.} Kết hợp trung vị điểm detector
+        \(\bar c_k\) và độ giống mỏ neo \(a_k\).
+        \[
+          z_k = 0.40\,\bar c_k
+          + 0.60\,\operatorname{clip}(a_k,0,1).
+        \]
+        Otsu chọn ngưỡng từ phân bố \(z_k\) của video.
+        Lower-MAD là phương án dự phòng.
+      \end{block}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{block}{Global Tracklet Stitching}
+        \begin{enumerate}
+          \setlength{\itemsep}{2pt}
+          \item Gộp track trùng song song.
+          \item Nối đoạn chồng lấn ngắn.
+          \item Nối qua khoảng trống bằng chuyển động và ngoại hình.
+          \item Nối tái xuất hiện khi camera lia mạnh.
+        \end{enumerate}
+        Union--Find gom các track nối được thành một ID.
+        \[
+          N^\ast=|\operatorname{CC}(\mathcal K,E)|
+        \]
+        \(\mathcal K\) là các track còn lại và \(E\) là các liên kết
+        được chấp nhận.
+      \end{block}
+    \end{column}
+  \end{columns}
+
+  \note{CLIP dùng cosine ảnh--chữ và bỏ các mô tả nền quá gần truy vấn
+  trước khi tính điểm nền. DINOv2 tính độ giống ngoại hình so với các
+  track tham chiếu trong cùng video. Otsu tìm chỗ chia hai nhóm điểm,
+  cho ngưỡng 0.662 ở Penguins 1. Một số track dưới ngưỡng vẫn được
+  giữ nếu đủ giống mỏ neo. Trong đồ thị cuối, mỗi thành phần liên
+  thông, kể cả track đứng riêng, đóng góp một ID vào số đếm.}
+\end{frame}

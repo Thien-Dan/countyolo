@@ -10,6 +10,7 @@ tracking, skips empty masks, and handles initially empty videos/batched births.
 """
 from contextlib import nullcontext
 import hashlib
+import os
 from pathlib import Path
 import tempfile
 import time
@@ -20,7 +21,10 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 IMPLEMENTATION_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-SAM2_CHECKPOINT = ROOT / "checkpoints/sam2.1_hiera_large.pt"
+DEFAULT_CHECKPOINT_DIR = Path("/mnt/hdd2/trung/projects/new_users/Nghia/countvideo/checkpoints")
+_SAM2_PREFERRED = Path(os.environ.get("COUNTING_CHECKPOINT_DIR", str(DEFAULT_CHECKPOINT_DIR))).expanduser() / "sam2.1_hiera_large.pt"
+_SAM2_LOCAL = ROOT / "checkpoints/sam2.1_hiera_large.pt"
+SAM2_CHECKPOINT = _SAM2_PREFERRED if _SAM2_PREFERRED.is_file() or not _SAM2_LOCAL.is_file() else _SAM2_LOCAL
 SAM2_CONFIG = "configs/sam2.1/sam2.1_hiera_l.yaml"
 
 
@@ -144,7 +148,8 @@ def track_long_term(predictor, state, independent, batch_size=8, progress=None, 
 
 @torch.inference_mode()
 def count_video(model, frames, text, device, min_mass=0.2, window=3, batch_size=8,
-                sam_checkpoint=SAM2_CHECKPOINT, on_frame=None, progress=None, proposal_fn=None):
+                sam_checkpoint=SAM2_CHECKPOINT, on_frame=None, progress=None, proposal_fn=None,
+                offload_state_to_cpu=False):
     if not frames:
         raise ValueError("Không có frame để đếm")
     if window < 2 or batch_size < 1:
@@ -203,7 +208,7 @@ def count_video(model, frames, text, device, min_mass=0.2, window=3, batch_size=
                 progress("Proposal CountYOLO + phân đoạn SAM2", i + 1, len(images))
         stage_times["independent"] = time.perf_counter() - t0
         image_predictor.reset_predictor()
-        offload_state = device.type != "cuda"
+        offload_state = offload_state_to_cpu or device.type != "cuda"
         state = predictor.init_state(video_path=folder, offload_video_to_cpu=True,
                                      offload_state_to_cpu=offload_state)
         t0 = time.perf_counter()

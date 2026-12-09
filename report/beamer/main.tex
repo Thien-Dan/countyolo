@@ -1,0 +1,17 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage{fontspec}
+\IfFontExistsTF{TeX Gyre Heros}
+  {\setsansfont{TeX Gyre Heros}}
+  {\setsansfont{Arial}}
+\usepackage{amsmath}
+\usepackage{graphicx}
+
+\setbeamertemplate{navigation symbols}{}
+\setbeamercolor{structure}{fg=blue!45!black}
+\setbeamercolor{block title}{fg=white,bg=blue!45!black}
+\setbeamercolor{block body}{fg=black,bg=blue!4}
+\setbeameroption{hide notes}
+
+\begin{document}
+\input{countfast_pipeline}
+\end{document}

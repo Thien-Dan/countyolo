@@ -127,6 +127,20 @@ suy luận. Kết quả demo chỉ áp dụng cho các frame đã chọn, không
 các bảng benchmark lịch sử. Các yêu cầu đếm ảnh/video được xếp hàng chung để tránh
 hai pipeline tranh GPU.
 
+### Run the three-method demo on a GPU server
+
+From `countyolo` in the configured Linux environment, expose the GPU assigned to the demo:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python app/app.py --port 7860
+```
+
+Forward port `7860` in VS Code Remote SSH and open the forwarded local address. Upload one video, enter the object prompt, and select **Compare all three methods**. The methods share the sampled frames and publish separate results as they finish. Each result includes the count, annotated video, and JSON with wall time and peak PyTorch VRAM on CUDA.
+
+The default uses one GPU for the three methods in sequence. To run on two GPUs, use `CUDA_VISIBLE_DEVICES=0,1 python app/app.py --port 7860 --gpus 2`, with the physical GPU IDs assigned to you. OV-DQUO + SAM runs on the second visible GPU while CountFast and CountYOLO + SAM take turns on the first. With `--gpus 3` and three visible GPUs, each method gets its own GPU.
+
+Start with a short representative clip and a frame limit. If SAM 2.1 tracking state exhausts VRAM, add `--sam-state-on-cpu` to move that state to RAM during comparison. The option trades GPU memory for CPU memory and transfer time. Additional GPUs run more methods concurrently. Each method still has to fit on its assigned GPU.
+
 Kiểm thử UI: `python -m pytest -q tests/test_ui_video.py`. Các test này kiểm tra
 dựng Gradio, chuyển nhánh, kiểm tra input và xuất MP4/JSON bằng model stub; không
 thay thế đánh giá chất lượng với checkpoint đầy đủ.

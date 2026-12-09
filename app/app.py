@@ -5,7 +5,13 @@ Giao diện CountYOLO (Gradio): đếm vật theo text trên ảnh và video.
     python app/app.py --port 7861 --share
 """
 import argparse
+import gc
+import html
+import inspect
+import json
 import os
+from pathlib import Path
+import re
 import sys
 import time
 
@@ -22,10 +28,20 @@ import torch  # noqa: E402
 import torchvision.transforms.functional as TF  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from models.density_yolo import DensityYOLOWorld  # noqa: E402
 from utils.clip_verify import ClipVerifier, VerifiedCounter, default_vocab, lvis_names, o365_names  # noqa: E402
 from utils.scale_zoom import _peak_boxes, density_tiled_count  # noqa: E402
-from app.video_ui import METHODS, EXNOISE, OV_BASE, OV_TUNED, run_video  # noqa: E402
+from app.video_compare import compare_video  # noqa: E402
+from app.video_ui import (  # noqa: E402
+    CANCEL_EVENT,
+    CHECKPOINT_DIR,
+    EXNOISE,
+    METHODS,
+    RunCancelledError,
+    ensure_browser_mp4,
+    load_countyolo,
+    load_detector,
+    run_video,
+)
 from app.image_ui import IMAGE_METHODS, count_ov_image  # noqa: E402
 
 # exnoise: exmix2 fine-tune thêm với exemplar nhiễu (FSC-147 test 17.89, chia ô 16.53), dùng cùng CLIP kiểm tra lớp
@@ -47,28 +63,20 @@ def get_ov_detector():
     if _OV["detector"] is None:
         _VERIFY.update(model=None, vc=None)
         _MODEL.update(path=None, model=None)
-        import gc
         gc.collect()
         if DEVICE.type == 'cuda':
             torch.cuda.empty_cache()
-        from models.ov_dquo_video_detector import load_ov_dquo_video_detector
-        base = OV_BASE if OV_BASE.is_file() else OV_BASE.with_name("ovdquo_vitl14_lvis.pth")
-        _OV["detector"] = load_ov_dquo_video_detector(str(base), str(OV_TUNED), device=str(DEVICE))
+        _OV["detector"] = load_detector(DEVICE)
     return _OV["detector"]
 
 
 def get_model(ckpt):
     if _MODEL["path"] != ckpt:
         _OV['detector'] = None
-        import gc
         gc.collect()
         if DEVICE.type == 'cuda':
             torch.cuda.empty_cache()
-        m = DensityYOLOWorld(os.path.join(ROOT, "yolov8s-world.pt") if os.path.exists(
-            os.path.join(ROOT, "yolov8s-world.pt")) else "yolov8s-world.pt")
-        m.load_head(ckpt, map_location="cpu")
-        m.to(DEVICE).eval_mode()
-        _MODEL.update(path=ckpt, model=m)
+        _MODEL.update(path=ckpt, model=load_countyolo(ckpt, DEVICE))
     return _MODEL["model"]
 
 
@@ -117,7 +125,9 @@ def count_image(method, image, text, exemplars, verify, use_tiling, ttn_thr, min
             summary, annotated = count_ov_image(method, image, text, get_ov_detector())
         except (ValueError, FileNotFoundError, RuntimeError) as exc:
             raise gr.Error(str(exc)) from exc
-        return summary, annotated, gr.update(value=None, visible=False), gr.update(value=[], visible=False)
+        match = re.search(r"\*\*(\d+)\*\*", summary)
+        display_count = match.group(1) if match else "0"
+        return _count_card(display_count), annotated, gr.update(value=None, visible=False), gr.update(value=[], visible=False)
     model = get_model(DEFAULT_CKPT)
     img = Image.fromarray(image).convert("RGB")
     W, H = img.size
@@ -158,23 +168,8 @@ def count_image(method, image, text, exemplars, verify, use_tiling, ttn_thr, min
             (colorize(aux["sim_p3"][0, -1].float().cpu(), (320, 320)), "Similarity P3")]
     if aux.get("sim_vit") is not None:
         maps.append((colorize(aux["sim_vit"][0, -1].float().cpu(), (320, 320)), "Similarity DINOv2"))
-    loc = aux["exemplar_locations"][0].cpu().numpy()
-    g = d.shape[-1]
-    note = "exemplar do bạn chọn" if exemplars else \
-        "exemplar do CLIP chọn (dấu + xanh): cảnh có nhiều loại vật" if vinfo is not None and vinfo["use_clip"] else \
-        f"exemplar tự chọn tại ô {[(int(i % g), int(i // g)) for i in loc]}"
-    if vinfo is not None:
-        verdict = f"có \"{text.strip()}\" trong ảnh" if vinfo["present"] else \
-            f"**KHÔNG có \"{text.strip()}\"** trong ảnh → đếm 0"
-        if not vinfo["present"]:
-            note = "không đếm (lớp được hỏi vắng mặt)"
-        note += (f"\n- Kiểm tra lớp (CLIP): điểm {vinfo['score']:.3f} {'≥' if vinfo['present'] else '<'} ngưỡng "
-                 f"{CLIP_THR:.3f} → {verdict}")
-    summary = (f"## Đếm được: **{count:.1f}** \"{text.strip()}\"\n"
-               f"- {len(boxes)} điểm vật (đỉnh density, min_mass={min_mass:g})"
-               f"{' · đã chia ảnh 2×2 (đếm ≥ ' + str(int(ttn_thr)) + ')' if tiled else ''}\n"
-               f"- {note}\n- Thời gian: {ms:.0f} ms trên {DEVICE.type.upper()}")
-    return summary, points, gr.update(value=heat, visible=True), gr.update(value=maps, visible=True)
+    display_count = "0" if count < 0.05 else f"{count:.1f}"
+    return _count_card(display_count), points, gr.update(value=heat, visible=True), gr.update(value=maps, visible=True)
 
 
 def add_exemplar(exemplars, evt: gr.SelectData):
@@ -185,10 +180,10 @@ def add_exemplar(exemplars, evt: gr.SelectData):
 
 
 # ----------------------------------------------------------------- Video
-def count_in_video(method, video, frame_dir, text, target_fps, max_frames, progress=gr.Progress()):
+def count_in_video(method, video, frame_dir, text, target_fps, max_frames, progress=gr.Progress(),
+                   *, verify_presence=False, cancel_event=None):
     try:
         # Release the other method's cached weights before loading another GPU pipeline.
-        import gc
         if method != METHODS[0]:
             _VERIFY.update(model=None, vc=None)
             _MODEL.update(path=None, model=None)
@@ -197,10 +192,106 @@ def count_in_video(method, video, frame_dir, text, target_fps, max_frames, progr
         gc.collect()
         if DEVICE.type == 'cuda':
             torch.cuda.empty_cache()
-        return run_video(method, video, frame_dir, text, target_fps, max_frames,
-                         get_model, get_ov_detector, DEVICE, progress)
+        return run_video(
+            method, video, frame_dir, text, target_fps, max_frames,
+            get_model, get_ov_detector, DEVICE, progress,
+            verify_presence=verify_presence, cancel_event=cancel_event,
+        )
+    except RunCancelledError:
+        raise
     except (ValueError, FileNotFoundError, RuntimeError) as exc:
         raise gr.Error(str(exc)) from exc
+
+
+ALL_METHODS = "All methods"
+VIDEO_METHOD_CHOICES = [*METHODS, ALL_METHODS]
+APP_CSS = """
+#fps-slider .min_value,
+#fps-slider .max_value,
+#fps-slider .range_slider > span,
+#fps-slider .range_slider span.min,
+#fps-slider .range_slider span.max {
+    display: none !important;
+}
+"""
+
+
+def _count_card(value="—", label="Số lượng đếm được", note=""):
+    note_html = (
+        f'<div style="margin-top:6px;font-size:13px;color:var(--body-text-color-subdued, #9ca3af);">'
+        f'{html.escape(str(note))}</div>'
+        if note else ""
+    )
+    return (
+        '<div style="border:1px solid var(--border-color-primary, #374151);'
+        'background:var(--background-fill-secondary, #1f2937);'
+        'border-radius:10px;padding:16px 20px;min-height:92px;'
+        'display:flex;flex-direction:column;justify-content:center;">'
+        f'<div style="font-size:13px;opacity:0.8;margin-bottom:4px;">{html.escape(str(label))}</div>'
+        f'<div style="font-size:32px;font-weight:700;line-height:1.15;">{html.escape(str(value))}</div>'
+        f'{note_html}</div>'
+    )
+
+
+def _stats_card(count="—", elapsed="—", note=""):
+    note_html = (
+        f'<div style="grid-column:1 / -1;font-size:13px;'
+        f'color:var(--body-text-color-subdued, #9ca3af);">{html.escape(str(note))}</div>'
+        if note else ""
+    )
+    box_style = (
+        "border:1px solid var(--border-color-primary, #374151);"
+        "background:var(--background-fill-secondary, #1f2937);"
+        "border-radius:10px;padding:14px 18px;min-height:92px;"
+        "display:flex;flex-direction:column;justify-content:center;"
+    )
+    return (
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">'
+        f'<div style="{box_style}">'
+        '<div style="font-size:13px;opacity:0.8;margin-bottom:4px;">Số lượng đếm được</div>'
+        f'<div style="font-size:32px;font-weight:700;line-height:1.15;">{html.escape(str(count))}</div>'
+        '</div>'
+        f'<div style="{box_style}">'
+        '<div style="font-size:13px;opacity:0.8;margin-bottom:4px;">Thời gian suy luận</div>'
+        f'<div style="font-size:32px;font-weight:700;line-height:1.15;">{html.escape(str(elapsed))}</div>'
+        '</div>'
+        f'{note_html}</div>'
+    )
+
+
+def _extract_video_stats(json_path):
+    if not json_path:
+        return "—", "—"
+    payload = json.loads(Path(json_path).read_text(encoding="utf-8"))
+    count = payload.get("prediction", payload.get("count", "—"))
+    sec = payload.get("ui_infer_seconds")
+    if sec is None:
+        sec = payload.get("sec")
+    if sec is None and isinstance(payload.get("seconds"), dict):
+        sec = payload["seconds"].get("total")
+    elapsed = f"{float(sec):.2f}s" if sec is not None else "—"
+    return str(count), elapsed
+
+
+def normalize_uploaded_video(video):
+    if not video:
+        return None
+    path = video.get("video") or video.get("path") if isinstance(video, dict) else str(video)
+    if not path:
+        return gr.update()
+    fixed = ensure_browser_mp4(path, in_place=False)
+    if Path(fixed) == Path(path):
+        return gr.update()
+    return fixed
+
+
+def _hidden_api_kwargs(trigger):
+    params = inspect.signature(trigger).parameters
+    if "api_visibility" in params:
+        return {"api_visibility": "undocumented"}
+    if "show_api" in params:
+        return {"show_api": False}
+    return {}
 
 
 ABOUT = """
@@ -228,70 +319,259 @@ Chỉ ~0.6M tham số được train. Ảnh rất đông (đếm ≥ 400) đư�
 Chống nhầm lớp (CLIP kiểm tra, FSC-147 test): hỏi lớp không có trong ảnh → đếm TB 0.77 (không kiểm tra: ~60).
 
 ### Ba phương pháp video
-- CountYOLO exnoise + SAM 2.1: proposal density → mask → lọc thời gian → ID.
+- CountYOLO + SAM 2.1: proposal density → mask → lọc thời gian → ID.
 - OV-DQUO v2 + SAM 2.1: phát hiện → mask → lọc thời gian → ID; báo riêng số sau ghép ID.
-- CountFast: OV-DQUO v2 + SAHI → CMC-Box/ByteTrack → DINOv2/CLIP → ghép ID.
+- OV-DQUO v2 + ByteTrack: OV-DQUO v2 → CMC-Box/ByteTrack → DINOv2/CLIP → ghép ID.
 Kết quả demo phụ thuộc frame được chọn; không tự động tương đương benchmark lịch sử.
 """
 
 
-def build():
-    with gr.Blocks(title="Counting in video") as demo:
-        gr.Markdown("# Counting in video — CountYOLO · OV-DQUO + SAM 2.1 · CountFast")
-        with gr.Tab("Đếm ảnh"):
-            image_method = gr.Radio(IMAGE_METHODS, value=IMAGE_METHODS[0], label="Phương pháp ảnh")
-            gr.Markdown("CountYOLO đếm bằng density. Hai nhánh OV-DQUO dùng phần phát hiện trên ảnh: detector v2 và detector v2 + SAHI của CountFast. Tracking và ghép ID chỉ chạy ở tab video.")
-            exemplars = gr.State([])
-            with gr.Row():
-                with gr.Column(scale=1):
-                    img = gr.Image(label="Ảnh (click vào 1–3 vật để làm exemplar, tuỳ chọn)", type="numpy")
-                    text = gr.Textbox(label="Đếm cái gì?", placeholder="vd: apples")
-                    ex_info = gr.Markdown("Exemplar: 0/3 (để trống = tự chọn)")
-                    verify = gr.Checkbox(True, label="Kiểm tra lớp bằng CLIP (chống đếm nhầm lớp, CountYOLO)")
-                    with gr.Row():
-                        clear = gr.Button("Xoá exemplar")
-                        run = gr.Button("Đếm", variant="primary")
-                    with gr.Accordion("Tuỳ chọn CountYOLO", open=False) as countyolo_options:
-                        tiling = gr.Checkbox(True, label="Chia ảnh 2×2 khi rất đông")
-                        thr = gr.Slider(50, 1000, 400, step=50, label="Ngưỡng chia ô (số đếm)")
-                        mm = gr.Slider(0, 0.7, 0.2, step=0.05, label="min_mass khi vẽ điểm vật")
-                with gr.Column(scale=1):
-                    summary = gr.Markdown()
-                    pts = gr.Image(label="Kết quả: điểm vật / bounding box")
-                    heat = gr.Image(label="Density")
-            maps = gr.Gallery(label="Bản đồ trung gian", columns=4, height=300)
-            img.select(add_exemplar, exemplars, [exemplars, ex_info])
-            img.upload(lambda: ([], "Exemplar: 0/3 (để trống = tự chọn)"), None, [exemplars, ex_info])
-            clear.click(lambda: ([], "Exemplar: 0/3 (để trống = tự chọn)"), None, [exemplars, ex_info])
-            image_method.change(
-                lambda method: [gr.update(visible=method == IMAGE_METHODS[0])] * 4,
-                image_method, [verify, countyolo_options, ex_info, clear],
+def build(gpus=1, offload_state_to_cpu=False):
+    devices = tuple(f"cuda:{index}" for index in range(gpus)) if DEVICE.type == "cuda" else ("cpu",)
+
+    def count_all(video, frame_dir, text, fps, max_frames, verify_presence=False, cancel_event=None):
+        _VERIFY.update(model=None, vc=None)
+        _MODEL.update(path=None, model=None)
+        _OV["detector"] = None
+        gc.collect()
+        if DEVICE.type == "cuda":
+            torch.cuda.empty_cache()
+        try:
+            yield from compare_video(
+                video, frame_dir, text, fps, max_frames, devices, offload_state_to_cpu,
+                verify_presence=verify_presence, cancel_event=cancel_event,
             )
-            inputs = [image_method, img, text, exemplars, verify, tiling, thr, mm]
-            run.click(count_image, inputs, [summary, pts, heat, maps], concurrency_id="counting", concurrency_limit=1)
-            text.submit(count_image, inputs, [summary, pts, heat, maps], concurrency_id="counting", concurrency_limit=1)
-        with gr.Tab("Đếm video"):
-            method = gr.Radio(METHODS, value=METHODS[0], label="Phương pháp video")
-            gr.Markdown("Cấu hình cố định theo backend. Thư mục frame giữ nguyên thứ tự; 0 = xử lý toàn bộ. FPS chỉ lấy mẫu video tải lên và đặt tốc độ phát minh họa.")
-            with gr.Row():
-                with gr.Column(scale=1):
-                    vid = gr.Video(label="Video")
-                    fdir = gr.Textbox(label="…hoặc thư mục frame (vd data/VideoCount/Penguins/frames/penguins_1)")
-                    vtext = gr.Textbox(label="Đếm cái gì?", placeholder="vd: penguin")
-                    with gr.Row():
-                        vfps = gr.Slider(1, 10, 3, step=1, label="FPS lấy mẫu (video)")
-                        vmax = gr.Number(value=0, minimum=0, precision=0, label="Số frame tối đa (0 = toàn bộ)")
-                    vrun = gr.Button("Đếm video", variant="primary")
-                with gr.Column(scale=1):
-                    vsum = gr.Markdown()
-                    vgif = gr.Video(label="Track (màu = ID)")
-                    vjson = gr.File(label="Kết quả và cấu hình JSON")
-                    vplot = gr.Plot(label="Số đếm theo frame")
-            vrun.click(count_in_video, [method, vid, fdir, vtext, vfps, vmax], [vsum, vgif, vplot, vjson],
-                       concurrency_id="counting", concurrency_limit=1)
-        with gr.Tab("Mô hình"):
-            gr.Markdown(ABOUT)
+        except RunCancelledError:
+            raise
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise gr.Error(str(exc)) from exc
+
+    blocks_kwargs = {"title": "Counting in Video"}
+    if "css" in inspect.signature(gr.Blocks).parameters:
+        blocks_kwargs["css"] = APP_CSS
+
+    with gr.Blocks(**blocks_kwargs) as demo:
+        gr.Markdown("# Counting in Video")
+        with gr.Tabs(selected="video"):
+            with gr.Tab("Đếm video", id="video"):
+                video_method = gr.Radio(VIDEO_METHOD_CHOICES, value=METHODS[0], label="Phương pháp")
+                with gr.Row():
+                    with gr.Column(scale=1):
+                        vid = gr.Video(label="Video", sources=["upload"], format="mp4")
+                        vtext = gr.Textbox(label="Text prompt", placeholder="vd: penguin")
+                        vfps = gr.Slider(1, 30, 3, step=1, label="FPS", elem_id="fps-slider")
+                        vverify = gr.Checkbox(True, label="Kiểm tra lớp bằng CLIP (chống đếm nhầm lớp)", visible=False)
+                        with gr.Row():
+                            vrun = gr.Button("Run", variant="primary")
+                            vstop = gr.Button("Stop", variant="stop")
+                            vclear = gr.Button("Clear")
+                    with gr.Column(scale=1):
+                        tab_outputs = []
+                        with gr.Tabs(selected=METHODS[0]) as result_tabs:
+                            for label in METHODS:
+                                with gr.Tab(label, id=label):
+                                    tab_outputs.append(gr.HTML(_stats_card("—", "—")))
+                                    tab_outputs.append(gr.Video(label="Video kết quả"))
+
+                def _release_gpu():
+                    _VERIFY.update(model=None, vc=None)
+                    _MODEL.update(path=None, model=None)
+                    _OV["detector"] = None
+                    gc.collect()
+                    if DEVICE.type == "cuda":
+                        torch.cuda.empty_cache()
+
+                def _reset_tabs():
+                    items = []
+                    for _ in METHODS:
+                        items.extend([_stats_card("—", "—"), None])
+                    return items
+
+                def run_video_ui(selected_method, video, text, fps, verify):
+                    CANCEL_EVENT.clear()
+                    if not video or not (text or "").strip():
+                        raise gr.Error("Cần tải video lên và nhập Text prompt.")
+                    if selected_method == ALL_METHODS:
+                        try:
+                            for branch_results in count_all(
+                                video, "", text, fps, 0, verify_presence=bool(verify), cancel_event=CANCEL_EVENT
+                            ):
+                                items = []
+                                for idx in range(len(METHODS)):
+                                    b_summary, b_video, b_fig, b_json = branch_results[4 * idx:4 * idx + 4]
+                                    if b_fig is not None:
+                                        plt.close(b_fig)
+                                    if b_json:
+                                        cnt, sec = _extract_video_stats(b_json)
+                                        items.extend([_stats_card(cnt, sec), b_video])
+                                    elif isinstance(b_summary, str) and "failed" in b_summary.lower():
+                                        err_note = b_summary.splitlines()[-1] if b_summary.splitlines() else b_summary
+                                        items.extend([_stats_card("Lỗi", "—", note=err_note), None])
+                                    else:
+                                        items.extend([_stats_card("Đang xử lý...", "—"), None])
+                                yield items
+                        except RunCancelledError:
+                            yield [_stats_card("Đã dừng", "—") if i % 2 == 0 else None for i in range(2 * len(METHODS))]
+                        finally:
+                            _release_gpu()
+                        return
+
+                    idx = METHODS.index(selected_method)
+                    pending = []
+                    for i in range(len(METHODS)):
+                        if i == idx:
+                            pending.extend([_stats_card("Đang xử lý...", "—"), None])
+                        else:
+                            pending.extend([gr.update(), gr.update()])
+                    yield pending
+                    try:
+                        _, out_video, fig, json_path = count_in_video(
+                            selected_method, video, "", text, fps, 0, progress=None,
+                            verify_presence=bool(verify), cancel_event=CANCEL_EVENT,
+                        )
+                        if fig is not None:
+                            plt.close(fig)
+                        cnt, sec = _extract_video_stats(json_path)
+                        done = []
+                        for i in range(len(METHODS)):
+                            if i == idx:
+                                done.extend([_stats_card(cnt, sec), out_video])
+                            else:
+                                done.extend([gr.update(), gr.update()])
+                        yield done
+                    except RunCancelledError:
+                        stopped = []
+                        for i in range(len(METHODS)):
+                            if i == idx:
+                                stopped.extend([_stats_card("Đã dừng", "—"), None])
+                            else:
+                                stopped.extend([gr.update(), gr.update()])
+                        yield stopped
+                    finally:
+                        _release_gpu()
+
+                def stop_video_ui():
+                    CANCEL_EVENT.set()
+
+                def clear_video_ui():
+                    CANCEL_EVENT.set()
+                    _release_gpu()
+                    return [None, *_reset_tabs()]
+
+                def _select_tab_for_method(selected):
+                    if selected in METHODS:
+                        return gr.update(selected=selected)
+                    return gr.update()
+
+                video_method.change(
+                    _select_tab_for_method,
+                    video_method,
+                    result_tabs,
+                    queue=False,
+                    **_hidden_api_kwargs(video_method.change),
+                )
+                vid.upload(
+                    normalize_uploaded_video,
+                    vid,
+                    vid,
+                    queue=False,
+                    **_hidden_api_kwargs(vid.upload),
+                )
+                vid.clear(
+                    lambda: None,
+                    None,
+                    vid,
+                    queue=False,
+                    **_hidden_api_kwargs(vid.clear),
+                )
+                vrun.click(
+                    lambda selected: gr.update(selected=METHODS[2] if selected == ALL_METHODS else selected),
+                    video_method,
+                    result_tabs,
+                    queue=False,
+                    **_hidden_api_kwargs(vrun.click),
+                )
+                vtext.submit(
+                    lambda selected: gr.update(selected=METHODS[2] if selected == ALL_METHODS else selected),
+                    video_method,
+                    result_tabs,
+                    queue=False,
+                    **_hidden_api_kwargs(vtext.submit),
+                )
+                run_event = vrun.click(
+                    run_video_ui,
+                    [video_method, vid, vtext, vfps, vverify],
+                    tab_outputs,
+                    concurrency_id="counting",
+                    concurrency_limit=1,
+                    show_progress="minimal",
+                )
+                submit_event = vtext.submit(
+                    run_video_ui,
+                    [video_method, vid, vtext, vfps, vverify],
+                    tab_outputs,
+                    concurrency_id="counting",
+                    concurrency_limit=1,
+                    show_progress="minimal",
+                )
+                vstop.click(
+                    stop_video_ui,
+                    None,
+                    None,
+                    cancels=[run_event, submit_event],
+                    queue=False,
+                    **_hidden_api_kwargs(vstop.click),
+                )
+                vclear.click(
+                    clear_video_ui,
+                    None,
+                    [vid, *tab_outputs],
+                    cancels=[run_event, submit_event],
+                    queue=False,
+                    **_hidden_api_kwargs(vclear.click),
+                )
+            with gr.Tab("Đếm ảnh", id="image", visible=False):
+                image_method = gr.Radio(IMAGE_METHODS, value=IMAGE_METHODS[0], label="Phương pháp")
+                exemplars = gr.State([])
+                with gr.Row():
+                    with gr.Column(scale=1):
+                        img = gr.Image(label="Ảnh (click vào 1–3 vật để làm exemplar, tuỳ chọn)", type="numpy")
+                        text = gr.Textbox(label="Text prompt", placeholder="vd: apples")
+                        ex_info = gr.Markdown("Exemplar: 0/3 (để trống = tự chọn)")
+                        verify = gr.Checkbox(True, label="Kiểm tra lớp bằng CLIP (chống đếm nhầm lớp, CountYOLO)")
+                        with gr.Row():
+                            clear = gr.Button("Xoá exemplar")
+                            run = gr.Button("Đếm", variant="primary")
+                        with gr.Accordion("Tuỳ chọn CountYOLO", open=False) as countyolo_options:
+                            tiling = gr.Checkbox(True, label="Chia ảnh 2×2 khi rất đông")
+                            thr = gr.Slider(50, 1000, 400, step=50, label="Ngưỡng chia ô (số đếm)")
+                            mm = gr.Slider(0, 0.7, 0.2, step=0.05, label="min_mass khi vẽ điểm vật")
+                    with gr.Column(scale=1):
+                        summary = gr.HTML(_count_card("—"))
+                        pts = gr.Image(label="Kết quả: điểm vật / bounding box")
+                        heat = gr.Image(label="Density")
+                maps = gr.Gallery(label="Bản đồ trung gian", columns=4, height=300)
+                img.select(add_exemplar, exemplars, [exemplars, ex_info])
+                img.upload(lambda: ([], "Exemplar: 0/3 (để trống = tự chọn)"), None, [exemplars, ex_info])
+                clear.click(lambda: ([], "Exemplar: 0/3 (để trống = tự chọn)"), None, [exemplars, ex_info])
+                image_method.change(
+                    lambda method: [gr.update(visible=method == IMAGE_METHODS[0])] * 4,
+                    image_method, [verify, countyolo_options, ex_info, clear],
+                )
+                inputs = [image_method, img, text, exemplars, verify, tiling, thr, mm]
+                run.click(count_image, inputs, [summary, pts, heat, maps], concurrency_id="counting", concurrency_limit=1)
+                text.submit(count_image, inputs, [summary, pts, heat, maps], concurrency_id="counting", concurrency_limit=1)
+            with gr.Tab("Mô hình", id="about", visible=False):
+                gr.Markdown(ABOUT)
     return demo
+
+
+def _launch_css_kwargs(demo):
+    launch_params = inspect.signature(demo.launch).parameters
+    blocks_params = inspect.signature(gr.Blocks).parameters
+    if "css" in launch_params and "css" not in blocks_params:
+        return {"css": APP_CSS}
+    return {}
 
 
 def main():
@@ -299,9 +579,16 @@ def main():
     p.add_argument("--port", type=int, default=None,
                    help="Mặc định: cổng trống đầu tiên từ 7860 (Gradio tự tìm nếu 7860 đang bận)")
     p.add_argument("--share", action="store_true")
+    p.add_argument("--gpus", type=int, choices=(1, 2, 3), default=1,
+                   help="Number of visible CUDA GPUs to use for video comparison (default: 1).")
+    p.add_argument("--sam-state-on-cpu", action="store_true",
+                   help="Keep SAM 2.1 tracking state in CPU memory during video comparison.")
     a = p.parse_args()
-    print(f"Thiết bị: {DEVICE} | CountYOLO: {DEFAULT_CKPT}")
-    build().queue(default_concurrency_limit=1).launch(server_port=a.port, share=a.share)
+    if a.gpus > 1 and a.gpus > torch.cuda.device_count():
+        p.error(f"Requested {a.gpus} GPUs, but only {torch.cuda.device_count()} CUDA GPUs are visible.")
+    print(f"Thiết bị: {DEVICE} | Checkpoints: {CHECKPOINT_DIR} | CountYOLO: {DEFAULT_CKPT}")
+    demo = build(a.gpus, a.sam_state_on_cpu)
+    demo.queue(default_concurrency_limit=1).launch(server_port=a.port, share=a.share, **_launch_css_kwargs(demo))
 
 
 if __name__ == "__main__":

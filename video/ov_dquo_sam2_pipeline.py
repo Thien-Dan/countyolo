@@ -111,6 +111,7 @@ def count_video_ov_dquo_sam2(
     preview_prefix: str = '',
     progress=None,
     on_frame=None,
+    offload_state_to_cpu=False,
 ) -> dict:
     """Run complete 4-stage OV-DQUO v1 + SAM2 + Tracking + TemporalIdentity video counting."""
     if not frames:
@@ -176,7 +177,7 @@ def count_video_ov_dquo_sam2(
         image_predictor.reset_predictor()
 
         # Stage 2: Short-term SAM2 persistence filter (keep state on GPU for <= 120 frames to avoid PCIe stalls!)
-        offload_state = len(images) > 120
+        offload_state = offload_state_to_cpu or len(images) > 120
         state = predictor.init_state(video_path=folder, offload_video_to_cpu=True, offload_state_to_cpu=offload_state)
         t0 = time.perf_counter()
         filtered = temporal_filter(predictor, state, independent, window=window, batch_size=batch_size, progress=progress)

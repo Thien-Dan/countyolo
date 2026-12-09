@@ -192,9 +192,13 @@ def _detect_video(
     threshold: float,
     *,
     high_threshold: float | None = None,
+    cancel_check: Any = None,
+    progress_cb: Any = None,
 ) -> tuple[list[FramePoints], list[dict]]:
     points_by_frame, details_by_frame = [], []
     for idx, path in enumerate(frame_paths):
+        if cancel_check is not None:
+            cancel_check()
         with Image.open(path) as source:
             rgb = source.convert("RGB")
             pts, det_info = detect_sahi_points(
@@ -211,9 +215,10 @@ def _detect_video(
             )
         points_by_frame.append(pts)
         details_by_frame.append(det_info)
+        if progress_cb is not None:
+            progress_cb((idx + 1) / max(len(frame_paths), 1))
         if idx == 0 or (idx + 1) % 20 == 0 or idx + 1 == len(frame_paths):
-            stage1_label = "OV-DQUO v2 + SAHI" if cfg.use_sahi else "OV-DQUO v2 (no SAHI)"
-            print(f"Stage 1 ({stage1_label}) | frames {idx + 1}/{len(frame_paths)}", flush=True)
+            print(f"Stage 1 (OV-DQUO v2) | frames {idx + 1}/{len(frame_paths)}", flush=True)
     return points_by_frame, details_by_frame
 
 
@@ -231,6 +236,8 @@ def run_countfast_video(
     save_video: bool = False,
     gt: int | None = None,
     model_pool: ModelPool | None = None,
+    cancel_check: Any = None,
+    progress_cb: Any = None,
 ) -> dict:
     """Execute CountFast (Stage 1 SAHI -> Stage 2 CMC-Box -> Stage 3 CLIP/DINOv2/Stitch) on one video."""
     import torch
@@ -283,6 +290,8 @@ def run_countfast_video(
             cfg,
             low_thresh,
             high_threshold=cfg.threshold if low_thresh < cfg.threshold else None,
+            cancel_check=cancel_check,
+            progress_cb=(lambda f: progress_cb(0.05 + 0.70 * f)) if progress_cb else None,
         )
         n_frames = max(1, len(raw_frames))
         coverage = (
@@ -334,7 +343,8 @@ def run_countfast_video(
                     flush=True,
                 )
                 raw_frames, detection_data = _detect_video(
-                    resolved_frames, clean_prompt, detector, cfg, cfg.fallback_detector_floor
+                    resolved_frames, clean_prompt, detector, cfg, cfg.fallback_detector_floor,
+                    cancel_check=cancel_check,
                 )
         _sync(device)
         times["stage1"] = time.perf_counter() - t0
@@ -343,6 +353,10 @@ def run_countfast_video(
             torch.cuda.empty_cache()
 
         # Stage 2: Online CMC-Box Tracker.
+        if cancel_check is not None:
+            cancel_check()
+        if progress_cb is not None:
+            progress_cb(0.80)
         t0 = time.perf_counter()
         window = 1 if len(resolved_frames) == 1 else cfg.window
         affines, camera_motion_ratio = estimate_camera_affines(
@@ -391,6 +405,10 @@ def run_countfast_video(
             )
 
         # Stage 3: Sparse ROI-DINOv2 + Zero-Shot CLIP Verification + Global Stitching.
+        if cancel_check is not None:
+            cancel_check()
+        if progress_cb is not None:
+            progress_cb(0.90)
         t0 = time.perf_counter()
         has_tracks = any(len(item.trajectory_ids) for item in confirmed)
         appearance: TrackAppearance | None = None
@@ -464,6 +482,8 @@ def run_countfast_video(
                 )
 
     times["total"] = time.perf_counter() - started
+    if progress_cb is not None:
+        progress_cb(0.98)
     result = {
         "pipeline": "countfast",
         "backend": "ov_dquo_v2_cmc_box",
