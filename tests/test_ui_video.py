@@ -36,6 +36,39 @@ def test_video_sampling_and_limit(tmp_path):
     assert len(load_frames(path, '', 3, 2)) == 2
 
 
+def _sampled_branch(index, frames, text, fps, stride, device, offload_state_to_cpu):
+    for path in frames:
+        with Image.open(path) as image:
+            assert image.size == (64, 48)
+    return (METHODS[index], tuple(frames), device, (text, fps, stride, offload_state_to_cpu))
+
+
+@pytest.mark.parametrize('devices,expected', [
+    (('gpu0',), ('gpu0', 'gpu0', 'gpu0')),
+    (('gpu0', 'gpu1'), ('gpu0', 'gpu1', 'gpu0')),
+    (('gpu0', 'gpu1', 'gpu2'), ('gpu2', 'gpu1', 'gpu0')),
+])
+def test_comparison_reuses_upload_and_routes_results(tmp_path, devices, expected):
+    from app.video_compare import compare_video
+
+    video = tmp_path / 'input.avi'
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*'MJPG'), 12, (64, 48))
+    assert writer.isOpened()
+    for _ in range(20):
+        writer.write(np.zeros((48, 64, 3), dtype=np.uint8))
+    writer.release()
+
+    with patch('app.video_compare.run_branch', _sampled_branch):
+        initial, first, second, final = list(compare_video(video, '', 'penguin', 3, 4, devices, True))
+
+    assert [sum(method in update for method in METHODS) for update in (initial, first, second, final)] == [0, 1, 2, 3]
+    assert final[::4] == tuple(METHODS)
+    assert final[2::4] == expected
+    assert final[3::4] == (('penguin', 3, 4.0, True),) * 3
+    assert final[1] == final[5] == final[9]
+    assert len(final[1]) == 4 and not final[1][0].exists()
+
+
 @pytest.mark.parametrize('method', METHODS[:2])
 def test_sam_ui_routes_and_writes_outputs(method, frames):
     called = {}
